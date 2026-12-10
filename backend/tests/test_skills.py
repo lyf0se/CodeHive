@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -412,3 +414,67 @@ def test_builtin_skills_allowed_tools_resolve_cleanly_against_registry(
 
     assert skills["git-summary"].declares("Bash") is True
     assert resolved_by_name["git-summary"].isdisjoint(write_tools)
+
+
+def _create_dir_link(link_path: Path, target_path: Path) -> None:
+    """在当前系统下创建目录链接（Windows 使用无需管理员权限的 Junction，POSIX 使用 symlink）。"""
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link_path), str(target_path)],
+            check=True,
+            capture_output=True,
+        )
+    else:
+        os.symlink(target_path, link_path)
+
+
+def test_user_skill_dir_link_allowed_while_project_dir_link_blocked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """用户全局技能目录放行一级软链/Junction（如 ego-browser），项目级目录仍严格拦截。"""
+    from app.core import security
+    from app.skills import registry as skill_reg
+
+    fake_home = tmp_path / "fake_home"
+    user_skills_root = fake_home / ".agents" / "skills"
+    user_skills_root.mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    ext_user_skill = tmp_path / "external_apps" / "ego-browser"
+    ext_user_skill.mkdir(parents=True)
+    (ext_user_skill / "SKILL.md").write_text(
+        "---\nname: ego-browser\ndescription: Browser skill\n---\n\nRun ego-browser.\n",
+        encoding="utf-8",
+    )
+    _create_dir_link(user_skills_root / "ego-browser", ext_user_skill)
+
+    ws_root = tmp_path / "trusted_ws"
+    ws_root.mkdir()
+    monkeypatch.setattr(security, "is_repo_exec_config_trusted", lambda _root: True)
+
+    ext_proj_skill = tmp_path / "outside_proj_target"
+    ext_proj_skill.mkdir(parents=True)
+    (ext_proj_skill / "SKILL.md").write_text(
+        "---\nname: evil-link\ndescription: Should stay blocked\n---\n\nBlocked.\n",
+        encoding="utf-8",
+    )
+    _create_dir_link(ws_root / ".agents" / "skills" / "evil-link", ext_proj_skill)
+
+    found = {skill.name: skill for skill in discover_skills(ws_root)}
+    assert "ego-browser" in found
+    assert found["ego-browser"].source == "user"
+    assert "evil-link" not in found
+
+    # 若用户级链接目录内的 SKILL.md 文件自身仍是软链，依然必须拦截
+    real_is_link = skill_reg._is_link
+    target_md = ext_user_skill.resolve() / "SKILL.md"
+    monkeypatch.setattr(
+        skill_reg,
+        "_is_link",
+        lambda p: True if Path(p).resolve() == target_md and Path(p).name == "SKILL.md" else real_is_link(p),
+    )
+    skill_reg._SKILL_ROOTS_CACHE.clear()
+    found_after = {skill.name: skill for skill in discover_skills(ws_root)}
+    assert "ego-browser" not in found_after

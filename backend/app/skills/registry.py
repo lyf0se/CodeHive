@@ -357,17 +357,38 @@ def _scan_skill_root_uncached(
     entry_names = _skill_dir_entry_names(resolved_root)
     if entry_names is None:
         return skills
+    # 用户全局技能目录（~/.agents/skills、~/.codehive/skills）常通过软链或 Windows Junction
+    # 安装工具技能（如 ego-browser / npx skills）；仅对 user 来源放行一级技能目录链接，
+    # 项目级（project）与受信任包仍严格禁用任何软链越界。
+    allow_dir_link = source == "user"
     for name in entry_names:
         entry = resolved_root / name
-        if _is_link(entry) or not entry.is_dir():
-            continue
-        skill_md = entry / "SKILL.md"
-        if _is_link(skill_md) or not skill_md.is_file():
-            continue
-        try:
-            skill_md = resolve_within(resolved_root, skill_md)
-        except (PathEscapeError, OSError, ValueError):
-            continue
+        if _is_link(entry):
+            if not allow_dir_link:
+                continue
+            try:
+                resolved_entry = entry.resolve(strict=True)
+            except OSError:
+                continue
+            if not resolved_entry.is_dir():
+                continue
+            skill_md = resolved_entry / "SKILL.md"
+            if _is_link(skill_md) or not skill_md.is_file():
+                continue
+            try:
+                skill_md = resolve_within(resolved_entry, skill_md)
+            except (PathEscapeError, OSError, ValueError):
+                continue
+        else:
+            if not entry.is_dir():
+                continue
+            skill_md = entry / "SKILL.md"
+            if _is_link(skill_md) or not skill_md.is_file():
+                continue
+            try:
+                skill_md = resolve_within(resolved_root, skill_md)
+            except (PathEscapeError, OSError, ValueError):
+                continue
         try:
             st = skill_md.stat()
         except OSError:
