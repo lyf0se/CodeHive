@@ -24,6 +24,7 @@ import {
   ListTodo,
   Loader2,
   Pencil,
+  Redo2,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -51,6 +52,7 @@ import { cn, formatDuration } from "@/lib/utils";
 
 import { useUiPrefs } from "@/store/uiPrefs";
 
+import { TurnReviewModal, type TurnReviewRestoreEvent } from "./TurnReviewModal";
 import type { UiMessage } from "./useChatSession";
 
 
@@ -381,6 +383,17 @@ export const MessageRow = memo(function MessageRow({
   const [diffOpenSteps, setDiffOpenSteps] = useState<Set<string>>(new Set());
   const [changesOpen, setChangesOpen] = useState(true);
   const [restoringCheckpointId, setRestoringCheckpointId] = useState<string | null>(null);
+  const [confirmingUndo, setConfirmingUndo] = useState(false);
+  const [turnUndone, setTurnUndone] = useState(false);
+  const [redoCheckpointId, setRedoCheckpointId] = useState<string | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewInitialPath, setReviewInitialPath] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!confirmingUndo) return;
+    const timer = window.setTimeout(() => setConfirmingUndo(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [confirmingUndo]);
 
   const toggleStepDiff = (stepId: string) => {
     setDiffOpenSteps((prev) => {
@@ -403,6 +416,9 @@ export const MessageRow = memo(function MessageRow({
       toast.success("已恢复代码快照", {
         description: `成功回滚 ${restoredFiles.join(", ") || "文件"} 到该步骤`,
       });
+      setConfirmingUndo(false);
+      setTurnUndone(true);
+      setRedoCheckpointId(res.redo_checkpoint_id ?? null);
       onRestoreCheckpoint?.(checkpointId);
     } catch (err) {
       toast.error("回滚快照失败", {
@@ -410,6 +426,43 @@ export const MessageRow = memo(function MessageRow({
       });
     } finally {
       setRestoringCheckpointId(null);
+    }
+  };
+
+  const handleRedoTurn = async () => {
+    if (!workspaceId || !conversationId || !redoCheckpointId) return;
+    setRestoringCheckpointId(redoCheckpointId);
+    try {
+      const res = await api.restoreCheckpoint(workspaceId, conversationId, redoCheckpointId);
+      const restoredFiles = res.restored ?? res.restored_files ?? [];
+      toast.success("已恢复本轮改动", {
+        description: `已重新应用 ${restoredFiles.join(", ") || "文件"}`,
+      });
+      setTurnUndone(false);
+      setRedoCheckpointId(null);
+      onRestoreCheckpoint?.(redoCheckpointId);
+    } catch (err) {
+      toast.error("恢复改动失败", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRestoringCheckpointId(null);
+    }
+  };
+
+  const handleModalAfterRestore = (event: TurnReviewRestoreEvent) => {
+    if (event.kind === "undo-all") {
+      setConfirmingUndo(false);
+      setTurnUndone(true);
+      setRedoCheckpointId(event.redoCheckpointId);
+    } else if (event.kind === "undo-file") {
+      setRedoCheckpointId(event.redoCheckpointId);
+    } else if (event.kind === "redo") {
+      setTurnUndone(false);
+      setRedoCheckpointId(null);
+    }
+    if (resolvedTurnCheckpointId) {
+      onRestoreCheckpoint?.(resolvedTurnCheckpointId);
     }
   };
 
@@ -437,21 +490,75 @@ export const MessageRow = memo(function MessageRow({
       conversationId,
   );
 
+  const canCheckpointReview = Boolean(
+    !streaming &&
+      !message.agentRunId &&
+      resolvedTurnCheckpointId &&
+      workspaceId &&
+      conversationId,
+  );
+
   const undoTurnButton = canUndoTurn ? (
-    <button
-      type="button"
-      disabled={restoringCheckpointId === resolvedTurnCheckpointId}
-      onClick={() => void handleRestore(resolvedTurnCheckpointId!)}
-      className="inline-flex items-center gap-1 rounded border border-rose/35 bg-rose/10 px-2 py-0.5 font-mono text-micro text-rose transition-colors hover:bg-rose/20 disabled:opacity-50"
-      title={t("chat.undoTurnChanges")}
-    >
-      <Undo2 className="h-2.5 w-2.5" />
-      <span>
-        {restoringCheckpointId === resolvedTurnCheckpointId
-          ? t("chat.undoTurnChangesRestoring")
-          : t("chat.undoTurnChanges")}
-      </span>
-    </button>
+    turnUndone ? (
+      <div className="inline-flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-1 rounded border border-mint/35 bg-mint/10 px-2 py-0.5 font-mono text-micro text-mint">
+          <Check className="h-2.5 w-2.5" />
+          <span>{t("chat.undoTurnDone")}</span>
+        </span>
+        {redoCheckpointId ? (
+          <button
+            type="button"
+            disabled={restoringCheckpointId === redoCheckpointId}
+            onClick={() => void handleRedoTurn()}
+            className="inline-flex cursor-pointer items-center gap-1 rounded border border-accent/35 bg-accent/10 px-2 py-0.5 font-mono text-micro text-accent-soft transition-colors hover:bg-accent/20 disabled:opacity-50"
+            title={t("chat.redoTurnChanges")}
+          >
+            <Redo2 className="h-2.5 w-2.5" />
+            <span>
+              {restoringCheckpointId === redoCheckpointId
+                ? t("chat.redoTurnChangesRestoring")
+                : t("chat.redoTurnChanges")}
+            </span>
+          </button>
+        ) : null}
+      </div>
+    ) : confirmingUndo ? (
+      <div className="inline-flex items-center gap-1">
+        <button
+          type="button"
+          disabled={restoringCheckpointId === resolvedTurnCheckpointId}
+          onClick={() => void handleRestore(resolvedTurnCheckpointId!)}
+          className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose/55 bg-rose/20 px-2 py-0.5 font-mono text-micro font-medium text-rose transition-colors hover:bg-rose/30 disabled:opacity-50"
+          title={t("chat.undoTurnConfirm")}
+        >
+          <Undo2 className="h-2.5 w-2.5" />
+          <span>
+            {restoringCheckpointId === resolvedTurnCheckpointId
+              ? t("chat.undoTurnChangesRestoring")
+              : t("chat.undoTurnConfirm")}
+          </span>
+        </button>
+        <button
+          type="button"
+          disabled={restoringCheckpointId === resolvedTurnCheckpointId}
+          onClick={() => setConfirmingUndo(false)}
+          className="inline-flex cursor-pointer items-center rounded border border-line bg-[var(--surface-raised)] px-1.5 py-0.5 font-mono text-micro text-slate-300 transition-colors hover:bg-[var(--surface-hover)] disabled:opacity-50"
+        >
+          {t("chat.undoTurnCancel")}
+        </button>
+      </div>
+    ) : (
+      <button
+        type="button"
+        disabled={restoringCheckpointId === resolvedTurnCheckpointId}
+        onClick={() => setConfirmingUndo(true)}
+        className="inline-flex cursor-pointer items-center gap-1 rounded border border-rose/35 bg-rose/10 px-2 py-0.5 font-mono text-micro text-rose transition-colors hover:bg-rose/20 disabled:opacity-50"
+        title={t("chat.undoTurnChanges")}
+      >
+        <Undo2 className="h-2.5 w-2.5" />
+        <span>{t("chat.undoTurnChanges")}</span>
+      </button>
+    )
   ) : null;
 
 
@@ -1351,7 +1458,9 @@ export const MessageRow = memo(function MessageRow({
             0,
           );
           const canReview = Boolean(
-            (message.agentRunId && onOpenRun) || (!message.agentRunId && onOpenFile),
+            canCheckpointReview ||
+              (message.agentRunId && onOpenRun) ||
+              (!message.agentRunId && onOpenFile),
           );
           const firstFile = changedFiles[0];
           const openChangedTarget = (filePath: string) => {
@@ -1360,6 +1469,14 @@ export const MessageRow = memo(function MessageRow({
             } else {
               onOpenFile?.(filePath);
             }
+          };
+          const handleReviewClick = (filePath: string) => {
+            if (canCheckpointReview) {
+              setReviewInitialPath(filePath);
+              setReviewOpen(true);
+              return;
+            }
+            openChangedTarget(filePath);
           };
 
           return (
@@ -1406,11 +1523,13 @@ export const MessageRow = memo(function MessageRow({
                     <button
                       type="button"
                       data-testid="turn-changes-review-btn"
-                      onClick={() => openChangedTarget(firstFile.path)}
+                      onClick={() => handleReviewClick(firstFile.path)}
                       title={
-                        message.agentRunId
-                          ? t("chat.openRunDiff")
-                          : t("chat.openDiff")
+                        canCheckpointReview
+                          ? t("chat.reviewTurnTitle")
+                          : message.agentRunId
+                            ? t("chat.openRunDiff")
+                            : t("chat.openDiff")
                       }
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-line bg-[var(--surface-raised)] px-2.5 py-1 text-micro font-medium text-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors hover:border-line-strong hover:bg-[var(--surface-hover)]"
                     >
@@ -1482,6 +1601,21 @@ export const MessageRow = memo(function MessageRow({
           );
         })() : undoTurnButton ? (
           <div className="mt-2 flex items-center">{undoTurnButton}</div>
+        ) : null}
+
+        {canCheckpointReview && reviewOpen && workspaceId && conversationId && resolvedTurnCheckpointId ? (
+          <TurnReviewModal
+            open={reviewOpen}
+            onOpenChange={setReviewOpen}
+            workspaceId={workspaceId}
+            conversationId={conversationId}
+            checkpointId={resolvedTurnCheckpointId}
+            initialPath={reviewInitialPath}
+            fallbackChangedFiles={message.changedFiles ?? []}
+            redoCheckpointId={redoCheckpointId}
+            onOpenFile={onOpenFile}
+            onAfterRestore={handleModalAfterRestore}
+          />
         ) : null}
 
 

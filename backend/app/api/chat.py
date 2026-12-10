@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -62,6 +62,12 @@ class InteractionDecision(BaseModel):
     approved: bool | None = None
     answer: str | None = None
     scope: Literal["once", "session"] | None = None
+
+
+class RestoreCheckpointRequest(BaseModel):
+    """检查点回滚可选参数：指定 paths 时仅回滚对应文件。"""
+
+    paths: list[str] | None = None
 
 
 router = APIRouter(prefix="/workspaces/{workspace_id}", tags=["chat"])
@@ -841,14 +847,14 @@ async def list_checkpoints_route(
     return checkpoint_service.list_checkpoints(exec_root.root_path, str(conversation_id))
 
 
-@router.post("/conversations/{conversation_id}/checkpoints/{checkpoint_id}/restore")
-async def restore_checkpoint_route(
+@router.get("/conversations/{conversation_id}/checkpoints/{checkpoint_id}/diff")
+async def get_checkpoint_diff_route(
     workspace_id: uuid.UUID,
     conversation_id: uuid.UUID,
     checkpoint_id: str,
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """一键回滚工作区文件至指定检查点。"""
+    """获取指定检查点的写前快照与当前工作区之间的逐文件 Diff。"""
     workspace = await workspace_service.get_workspace(db, workspace_id)
     exec_root = resolve_execution_root(
         workspace.root_path,
@@ -856,14 +862,45 @@ async def restore_checkpoint_route(
         conversation_id=conversation_id,
     )
     try:
-        restored = checkpoint_service.restore_checkpoint(
+        return checkpoint_service.get_checkpoint_diff(
             exec_root.root_path, str(conversation_id), checkpoint_id
+        )
+    except ValueError as exc:
+        raise AppError(400, "invalid_checkpoint_id", str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.post("/conversations/{conversation_id}/checkpoints/{checkpoint_id}/restore")
+async def restore_checkpoint_route(
+    workspace_id: uuid.UUID,
+    conversation_id: uuid.UUID,
+    checkpoint_id: str,
+    payload: RestoreCheckpointRequest | None = Body(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """一键回滚工作区文件至指定检查点（支持按 paths 单文件回滚并返回 redo 快照 ID）。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    exec_root = resolve_execution_root(
+        workspace.root_path,
+        workspace_id=workspace.id,
+        conversation_id=conversation_id,
+    )
+    try:
+        restored, redo_checkpoint_id = checkpoint_service.restore_checkpoint_with_redo(
+            exec_root.root_path,
+            str(conversation_id),
+            checkpoint_id,
+            paths=payload.paths if payload else None,
         )
         return {
             "ok": True,
             "restored": restored,
             "restored_files": restored,
             "checkpoint_id": checkpoint_id,
+            "redo_checkpoint_id": redo_checkpoint_id,
         }
     except ValueError as exc:
         raise AppError(400, "invalid_checkpoint_id", str(exc)) from exc

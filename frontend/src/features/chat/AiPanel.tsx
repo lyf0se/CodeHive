@@ -1332,6 +1332,10 @@ export function AiPanel({
             onProceedPlan={(planText) => void approvePlan(planText)}
             onRestoreCheckpoint={() => {
               void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
+              void queryClient.invalidateQueries({ queryKey: ["git-diff", workspaceId] });
+              void queryClient.invalidateQueries({ queryKey: ["file", workspaceId] });
+              void queryClient.invalidateQueries({ queryKey: ["tree", workspaceId] });
+              void queryClient.invalidateQueries({ queryKey: ["symbols", workspaceId] });
               if (conversationId) {
                 void queryClient.invalidateQueries({
                   queryKey: ["conversation-worktree", workspaceId, conversationId],

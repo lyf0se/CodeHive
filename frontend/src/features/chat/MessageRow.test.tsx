@@ -1,14 +1,33 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
+import { api } from "@/lib/api";
 import { UI_PREFS_DEFAULTS, useUiPrefs } from "@/store/uiPrefs";
 import { MessageRow } from "./MessageRow";
 
 vi.mock("@/lib/auth", () => ({
   getApiToken: () => "",
   askApiToken: vi.fn(),
+}));
+
+vi.mock("@/components/code/DiffViewer", () => ({
+  DiffViewer: ({
+    path,
+    original,
+    modified,
+  }: {
+    path: string;
+    original: string;
+    modified: string;
+  }) => (
+    <div data-testid="mock-diff-viewer">
+      <span data-testid="mock-diff-path">{path}</span>
+      <pre data-testid="mock-diff-original">{original}</pre>
+      <pre data-testid="mock-diff-modified">{modified}</pre>
+    </div>
+  ),
 }));
 
 describe("MessageRow 多模态图片展示", () => {
@@ -252,5 +271,134 @@ describe("MessageRow 多模态图片展示", () => {
       />,
     );
     expect(screen.queryByTestId("turn-changes")).toBeNull();
+  });
+
+  it("存在 turnCheckpointId 时点击「审查」打开本轮多文件 Diff 弹窗并支持单文件撤回与非快照分组", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    const onRestoreCheckpoint = vi.fn();
+
+    const getDiffSpy = vi
+      .spyOn(api, "getCheckpointDiff")
+      .mockResolvedValueOnce({
+        checkpoint_id: "cp-turn-review-1",
+        kind: "turn",
+        label: "edit index.html",
+        total_additions: 3,
+        total_deletions: 1,
+        changed_count: 2,
+        files: [
+          {
+            path: "index.html",
+            status: "modified",
+            original: "<h1>Old</h1>",
+            modified: "<h1>New</h1>\n<p>Hi</p>",
+            binary: false,
+            existed_before: true,
+            exists_now: true,
+            additions: 2,
+            deletions: 1,
+          },
+          {
+            path: "styles.css",
+            status: "added",
+            original: "",
+            modified: "body { color: #111; }",
+            binary: false,
+            existed_before: false,
+            exists_now: true,
+            additions: 1,
+            deletions: 0,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        checkpoint_id: "cp-turn-review-1",
+        kind: "turn",
+        label: "edit index.html",
+        total_additions: 1,
+        total_deletions: 0,
+        changed_count: 1,
+        files: [
+          {
+            path: "index.html",
+            status: "unchanged",
+            original: "<h1>Old</h1>",
+            modified: "<h1>Old</h1>",
+            binary: false,
+            existed_before: true,
+            exists_now: true,
+            additions: 0,
+            deletions: 0,
+          },
+          {
+            path: "styles.css",
+            status: "added",
+            original: "",
+            modified: "body { color: #111; }",
+            binary: false,
+            existed_before: false,
+            exists_now: true,
+            additions: 1,
+            deletions: 0,
+          },
+        ],
+      });
+
+    const restoreSpy = vi.spyOn(api, "restoreCheckpoint").mockResolvedValue({
+      ok: true,
+      restored: ["index.html"],
+      restored_files: ["index.html"],
+      checkpoint_id: "cp-turn-review-1",
+      redo_checkpoint_id: "cp-redo-file-1",
+    });
+
+    render(
+      <MessageRow
+        workspaceId="ws-rev"
+        conversationId="conv-rev"
+        onCitation={vi.fn()}
+        onOpenFile={onOpenFile}
+        onOpenRun={vi.fn()}
+        onRestoreCheckpoint={onRestoreCheckpoint}
+        message={{
+          id: "msg-review-1",
+          role: "assistant",
+          content: "已修改页面并生成脚本产物。",
+          turnCheckpointId: "cp-turn-review-1",
+          changedFiles: [
+            { path: "index.html", status: "M", additions: 2, deletions: 1 },
+            { path: "styles.css", status: "A", additions: 1, deletions: 0 },
+            { path: "dist/bundle.js", status: "A", additions: 10, deletions: 0 },
+          ],
+        }}
+      />,
+    );
+
+    await user.click(screen.getByTestId("turn-changes-review-btn"));
+    expect(onOpenFile).not.toHaveBeenCalled();
+
+    const modal = await screen.findByTestId("turn-review-modal");
+    expect(modal).toHaveTextContent("2 个文件有差异");
+    expect(await within(modal).findByTestId("mock-diff-path")).toHaveTextContent("index.html");
+    expect(within(modal).getByTestId("mock-diff-original")).toHaveTextContent("<h1>Old</h1>");
+    expect(within(modal).getByTestId("mock-diff-modified")).toHaveTextContent("<h1>New</h1>");
+    expect(within(modal).getByText("非文件工具改动（无快照）")).toBeInTheDocument();
+    expect(within(modal).getByText("dist/bundle.js")).toBeInTheDocument();
+
+    // 切换到第二个文件查看 Diff，再切回 index.html 执行单文件撤回
+    await user.click(within(modal).getByRole("button", { name: /styles\.css/ }));
+    expect(await within(modal).findByTestId("mock-diff-path")).toHaveTextContent("styles.css");
+
+    await user.click(within(modal).getByRole("button", { name: /index\.html/ }));
+    await user.click(within(modal).getByRole("button", { name: "撤回此文件" }));
+
+    await waitFor(() => {
+      expect(restoreSpy).toHaveBeenCalledWith("ws-rev", "conv-rev", "cp-turn-review-1", {
+        paths: ["index.html"],
+      });
+    });
+    expect(getDiffSpy).toHaveBeenCalledTimes(2);
+    expect(onRestoreCheckpoint).toHaveBeenCalledWith("cp-turn-review-1");
   });
 });

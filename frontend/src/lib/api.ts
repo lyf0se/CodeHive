@@ -228,6 +228,29 @@ export interface CheckpointItem {
   file_count?: number;
 }
 
+export interface CheckpointDiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted" | "unchanged" | string;
+  original: string;
+  modified: string;
+  binary: boolean;
+  existed_before: boolean;
+  exists_now: boolean;
+  additions: number;
+  deletions: number;
+}
+
+export interface CheckpointDiffResponse {
+  checkpoint_id: string;
+  kind: string;
+  label: string;
+  created_at?: number | null;
+  total_additions: number;
+  total_deletions: number;
+  changed_count: number;
+  files: CheckpointDiffFile[];
+}
+
 export interface WorktreeChangedFile {
   path: string;
   status: string;
@@ -1417,6 +1440,7 @@ export const api = {
     workspaceId: string,
     conversationId: string,
     checkpointId: string,
+    options?: { paths?: string[] },
   ) =>
     request<{
       ok?: boolean;
@@ -1424,10 +1448,22 @@ export const api = {
       restored?: string[];
       restored_files?: string[];
       checkpoint_id?: string;
+      redo_checkpoint_id?: string | null;
       message?: string;
     }>(
       `/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints/${checkpointId}/restore`,
-      { method: "POST" },
+      options?.paths?.length
+        ? { method: "POST", body: JSON.stringify({ paths: options.paths }) }
+        : { method: "POST" },
+    ),
+
+  getCheckpointDiff: (
+    workspaceId: string,
+    conversationId: string,
+    checkpointId: string,
+  ) =>
+    request<CheckpointDiffResponse>(
+      `/workspaces/${workspaceId}/conversations/${conversationId}/checkpoints/${checkpointId}/diff`,
     ),
 
   checkpoints: (workspaceId: string, conversationId: string) =>

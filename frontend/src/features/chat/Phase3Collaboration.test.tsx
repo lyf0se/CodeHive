@@ -168,13 +168,21 @@ describe("Phase 3 · InlineInteraction 审批与红线控制", () => {
 });
 
 describe("Phase 3 · MessageRow 本轮检查点回滚与完整计划批准", () => {
-  it("携带 turnCheckpointId 与 changedFiles 时展示「撤回本轮全部改动」并兼容 restored_files 字段", async () => {
+  it("携带 turnCheckpointId 与 changedFiles 时展示「撤回本轮全部改动」，两步确认回滚并支持恢复改动", async () => {
     const user = userEvent.setup();
-    const restoreSpy = vi.spyOn(api, "restoreCheckpoint").mockResolvedValue({
-      ok: true,
-      restored_files: ["src/auth.ts", "src/login.ts"],
-      checkpoint_id: "cp-turn-abc",
-    });
+    const restoreSpy = vi
+      .spyOn(api, "restoreCheckpoint")
+      .mockResolvedValueOnce({
+        ok: true,
+        restored_files: ["src/auth.ts", "src/login.ts"],
+        checkpoint_id: "cp-turn-abc",
+        redo_checkpoint_id: "cp-redo-123",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        restored_files: ["src/auth.ts", "src/login.ts"],
+        checkpoint_id: "cp-redo-123",
+      });
     const onRestoreCheckpoint = vi.fn();
 
     const message: UiMessage = {
@@ -202,13 +210,33 @@ describe("Phase 3 · MessageRow 本轮检查点回滚与完整计划批准", () 
     const undoBtn = screen.getByRole("button", { name: "撤回本轮全部改动" });
     expect(undoBtn).toBeInTheDocument();
 
+    // 第一步仅进入确认态，不直接执行回滚
     await user.click(undoBtn);
+    expect(restoreSpy).not.toHaveBeenCalled();
+
+    // 点击取消回到初始状态
+    await user.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.getByRole("button", { name: "撤回本轮全部改动" })).toBeInTheDocument();
+
+    // 再次点击后确认回滚
+    await user.click(screen.getByRole("button", { name: "撤回本轮全部改动" }));
+    await user.click(screen.getByRole("button", { name: "确认撤回" }));
 
     await waitFor(() => {
       expect(restoreSpy).toHaveBeenCalledWith("ws-1", "conv-1", "cp-turn-abc");
     });
     await waitFor(() => {
       expect(onRestoreCheckpoint).toHaveBeenCalledWith("cp-turn-abc");
+    });
+
+    // 回滚完成后显示「已撤回」与「恢复改动」按钮，支持无损 Redo
+    expect(screen.getByText("已撤回")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "恢复改动" }));
+    await waitFor(() => {
+      expect(restoreSpy).toHaveBeenLastCalledWith("ws-1", "conv-1", "cp-redo-123");
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "撤回本轮全部改动" })).toBeInTheDocument();
     });
   });
 
@@ -732,6 +760,7 @@ describe("Phase 3 · MessageListSeat props-only 透传集成", () => {
     expect(onProceedPlan).toHaveBeenCalledWith(planText);
 
     await user.click(screen.getByRole("button", { name: "撤回本轮全部改动" }));
+    await user.click(screen.getByRole("button", { name: "确认撤回" }));
     await waitFor(() => {
       expect(onRestoreCheckpoint).toHaveBeenCalledWith("cp-turn-seat");
     });

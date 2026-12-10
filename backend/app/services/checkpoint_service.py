@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -138,6 +139,22 @@ def _write_checkpoint_json(cp_file: Path, data: dict[str, Any]) -> None:
         raise
 
 
+def _compute_line_stats(original: str, modified: str) -> tuple[int, int]:
+    """统计两份文本之间基于行级 diff 的新增行数与删除行数。"""
+    additions = 0
+    deletions = 0
+    matcher = difflib.SequenceMatcher(None, original.splitlines(), modified.splitlines())
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "insert":
+            additions += j2 - j1
+        elif tag == "delete":
+            deletions += i2 - i1
+        elif tag == "replace":
+            deletions += i2 - i1
+            additions += j2 - j1
+    return additions, deletions
+
+
 def _sync_hot_graph(root: Path, rel_path: str, *, existed: bool) -> None:
     """恢复单个文件后安全同步热层知识图谱，热层异常绝不阻断文件恢复流程。"""
     try:
@@ -157,12 +174,16 @@ def create_checkpoint(
     conversation_id: str,
     paths: list[str],
     label: str = "",
+    *,
+    kind: str = "step",
+    id_prefix: str = "cp",
 ) -> str:
-    """在文件修改前记录受影响文件的步骤级（step）现场快照。
+    """在文件修改前记录受影响文件的现场快照。
 
-    返回 checkpoint_id。
+    默认生成步骤级（step / ``cp-...``）检查点，也可通过 ``kind`` 与 ``id_prefix``
+    生成撤回重做（redo / ``cp-redo-...``）快照。返回 checkpoint_id。
     """
-    cp_id = f"cp-{uuid.uuid4().hex[:10]}"
+    cp_id = f"{id_prefix}-{uuid.uuid4().hex[:10]}"
     snapshots: list[FileSnapshot] = []
 
     for rel_path in sorted(dict.fromkeys(paths)):
@@ -173,7 +194,7 @@ def create_checkpoint(
     data: dict[str, Any] = {
         "id": cp_id,
         "conversation_id": str(conversation_id),
-        "kind": "step",
+        "kind": kind,
         "created_at": time.time(),
         "label": label or f"Modified {len(paths)} file(s)",
         "files": [asdict(s) for s in snapshots],
@@ -273,16 +294,21 @@ def restore_checkpoint(
     root: Path,
     conversation_id: str,
     checkpoint_id: str,
+    *,
+    paths: Sequence[str] | None = None,
 ) -> list[str]:
-    """将工作区恢复至指定快照点的现场（兼容 step 与 turn 检查点）。
+    """将工作区恢复至指定快照点的现场（兼容 step、turn 与 redo 检查点）。
 
-    返回恢复的文件路径列表。
+    若提供 ``paths``，仅恢复匹配的目标相对路径；返回实际恢复的文件路径列表。
     """
     cp_file = _resolve_checkpoint_file(root, conversation_id, checkpoint_id)
     if not cp_file.exists():
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint_id}")
 
     data = _read_checkpoint_json(cp_file)
+    target_set: set[str] | None = None
+    if paths is not None:
+        target_set = {_normalize_rel_path(p) for p in paths if _normalize_rel_path(p)}
 
     restored: list[str] = []
     files_data = data.get("files", [])
@@ -294,6 +320,8 @@ def restore_checkpoint(
         existed = bool(entry.get("existed", False))
         content = entry.get("content", "")
         if not rel_path:
+            continue
+        if target_set is not None and _normalize_rel_path(str(rel_path)) not in target_set:
             continue
 
         try:
@@ -323,6 +351,177 @@ def restore_checkpoint(
             logger.error("failed to restore file %s from checkpoint: %s", rel_path, exc)
 
     return restored
+
+
+def restore_checkpoint_with_redo(
+    root: Path,
+    conversation_id: str,
+    checkpoint_id: str,
+    *,
+    paths: Sequence[str] | None = None,
+) -> tuple[list[str], str | None]:
+    """在恢复检查点前先备份当前磁盘状态为 Redo 快照，支持无损重做。
+
+    返回 ``(已恢复路径列表, redo_checkpoint_id)``；若未恢复任何文件则返回 ``([], None)``。
+    """
+    cp_file = _resolve_checkpoint_file(root, conversation_id, checkpoint_id)
+    if not cp_file.exists():
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint_id}")
+
+    data = _read_checkpoint_json(cp_file)
+    files_data = data.get("files", [])
+    target_set: set[str] | None = None
+    if paths is not None:
+        target_set = {_normalize_rel_path(p) for p in paths if _normalize_rel_path(p)}
+
+    resolved_root = root.expanduser().resolve()
+    candidate_paths: list[str] = []
+    for entry in files_data:
+        if not isinstance(entry, dict):
+            continue
+        rel_path = entry.get("path")
+        if not rel_path:
+            continue
+        norm_path = _normalize_rel_path(str(rel_path))
+        if not norm_path:
+            continue
+        if target_set is not None and norm_path not in target_set:
+            continue
+        try:
+            target = resolve_within(root, str(rel_path))
+            resolved_rel = target.relative_to(resolved_root).as_posix()
+        except (PathEscapeError, ValueError):
+            continue
+        if is_write_protected_relative_path(str(rel_path)) or is_write_protected_relative_path(
+            resolved_rel
+        ):
+            continue
+        candidate_paths.append(str(rel_path))
+
+    redo_cp_id: str | None = None
+    if candidate_paths:
+        redo_cp_id = create_checkpoint(
+            root,
+            conversation_id,
+            candidate_paths,
+            label=f"redo {checkpoint_id}",
+            kind="redo",
+            id_prefix="cp-redo",
+        )
+
+    restored = restore_checkpoint(root, conversation_id, checkpoint_id, paths=paths)
+    if not restored:
+        if redo_cp_id:
+            try:
+                (_checkpoint_dir(root, conversation_id) / f"{redo_cp_id}.json").unlink(
+                    missing_ok=True
+                )
+            except OSError:
+                pass
+        return [], None
+    return restored, redo_cp_id
+
+
+def get_checkpoint_diff(
+    root: Path,
+    conversation_id: str,
+    checkpoint_id: str,
+) -> dict[str, Any]:
+    """对比指定检查点的写前快照与当前工作区磁盘内容，不依赖 Git 仓库。"""
+    cp_file = _resolve_checkpoint_file(root, conversation_id, checkpoint_id)
+    if not cp_file.exists():
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint_id}")
+
+    data = _read_checkpoint_json(cp_file)
+    resolved_root = root.expanduser().resolve()
+    files_data = data.get("files", [])
+    items: list[dict[str, Any]] = []
+    total_additions = 0
+    total_deletions = 0
+    changed_count = 0
+
+    for entry in files_data:
+        if not isinstance(entry, dict):
+            continue
+        rel_path = entry.get("path")
+        if not rel_path:
+            continue
+        rel_str = str(rel_path)
+        try:
+            target = resolve_within(root, rel_str)
+            resolved_rel = target.relative_to(resolved_root).as_posix()
+        except (PathEscapeError, ValueError):
+            continue
+        if is_write_protected_relative_path(rel_str) or is_write_protected_relative_path(
+            resolved_rel
+        ):
+            continue
+
+        existed_before = bool(entry.get("existed", False))
+        original = str(entry.get("content") or "") if existed_before else ""
+        exists_now = False
+        modified = ""
+        binary = False
+
+        if target.exists() and target.is_file():
+            exists_now = True
+            try:
+                raw_bytes = target.read_bytes()
+                if is_binary_bytes(raw_bytes):
+                    binary = True
+                else:
+                    try:
+                        modified = raw_bytes.decode("utf-8")
+                    except UnicodeDecodeError:
+                        binary = True
+            except OSError as exc:
+                logger.warning("failed to read current file %s for diff: %s", rel_str, exc)
+
+        if not existed_before and exists_now:
+            status = "added"
+        elif existed_before and not exists_now:
+            status = "deleted"
+        elif not existed_before and not exists_now:
+            status = "unchanged"
+        elif not binary and original == modified:
+            status = "unchanged"
+        else:
+            status = "modified"
+
+        if binary or status == "unchanged":
+            additions, deletions = 0, 0
+        else:
+            additions, deletions = _compute_line_stats(original, modified)
+
+        if status != "unchanged":
+            changed_count += 1
+        total_additions += additions
+        total_deletions += deletions
+
+        items.append(
+            {
+                "path": rel_str,
+                "status": status,
+                "original": original,
+                "modified": modified,
+                "binary": binary,
+                "existed_before": existed_before,
+                "exists_now": exists_now,
+                "additions": additions,
+                "deletions": deletions,
+            }
+        )
+
+    return {
+        "checkpoint_id": checkpoint_id,
+        "kind": data.get("kind") or "step",
+        "label": data.get("label") or "",
+        "created_at": data.get("created_at"),
+        "total_additions": total_additions,
+        "total_deletions": total_deletions,
+        "changed_count": changed_count,
+        "files": items,
+    }
 
 
 def list_checkpoints(
