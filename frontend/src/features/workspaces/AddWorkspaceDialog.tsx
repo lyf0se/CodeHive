@@ -12,6 +12,7 @@ import {
   Loader2,
   Plus,
   ShieldAlert,
+  ShieldCheck,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
@@ -57,6 +58,8 @@ export function AddWorkspaceDialog({
   const [error, setError] = useState<string | null>(null);
   const [trustDialogOpen, setTrustDialogOpen] = useState(false);
   const [trustParent, setTrustParent] = useState(false);
+  const [trustExec, setTrustExec] = useState(true);
+  const [trustExecTouched, setTrustExecTouched] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -69,6 +72,8 @@ export function AddWorkspaceDialog({
     setError(null);
     setTrustDialogOpen(false);
     setTrustParent(false);
+    setTrustExec(true);
+    setTrustExecTouched(false);
   }, [open]);
 
   // 本地模式下默认直接浏览本机磁盘与主目录；服务端模式下后端会自动安全降级为允许根目录。
@@ -103,15 +108,24 @@ export function AddWorkspaceDialog({
               name: name.trim() || undefined,
             });
 
+      let trustFailed = false;
+      if (trustExec) {
+        try {
+          await api.setExecTrust(workspace.id, true);
+        } catch {
+          trustFailed = true;
+        }
+      }
+
       let indexed = true;
       try {
         await api.startIndex(workspace.id);
       } catch {
         indexed = false;
       }
-      return { workspace, indexed };
+      return { workspace, indexed, trustFailed };
     },
-    onSuccess: ({ workspace, indexed }) => {
+    onSuccess: ({ workspace, indexed, trustFailed }) => {
       queryClient.setQueryData<Workspace[]>(["workspaces"], (prev) =>
         prev
           ? [workspace, ...prev.filter((item) => item.id !== workspace.id)]
@@ -121,9 +135,15 @@ export function AddWorkspaceDialog({
       queryClient.invalidateQueries({ queryKey: ["overview"] });
       queryClient.invalidateQueries({ queryKey: ["fs-roots"] });
       queryClient.invalidateQueries({ queryKey: ["fs-list"] });
+      queryClient.invalidateQueries({ queryKey: ["exec-trust", workspace.id] });
+      queryClient.invalidateQueries({ queryKey: ["skills", workspace.id] });
+      queryClient.invalidateQueries({ queryKey: ["mcp", workspace.id] });
       toast.success(t("dialog.toastConnected", { name: workspace.name }), {
         description: indexed ? t("dialog.toastQueued") : t("dialog.toastIndexFailed"),
       });
+      if (trustFailed) {
+        toast.warning(t("dialog.execTrustFailed"));
+      }
       setTrustDialogOpen(false);
       onOpenChange(false);
       navigate(`/w/${workspace.id}/code`);
@@ -232,6 +252,9 @@ export function AddWorkspaceDialog({
                 onClick={() => {
                   setTab(item.key);
                   setError(null);
+                  if (!trustExecTouched) {
+                    setTrustExec(item.key === "local");
+                  }
                 }}
                 className={cn(
                   "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg py-1.5 text-ui font-medium transition-colors",
@@ -413,6 +436,35 @@ export function AddWorkspaceDialog({
               placeholder={t("dialog.namePlaceholder")}
             />
           </div>
+
+          <label
+            data-testid="exec-trust-checkbox-card"
+            className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-line bg-[var(--surface-sunken)] px-3 py-2.5 text-meta transition-colors hover:border-line-strong"
+          >
+            <input
+              type="checkbox"
+              data-testid="exec-trust-checkbox"
+              checked={trustExec}
+              onChange={(event) => {
+                setTrustExec(event.target.checked);
+                setTrustExecTouched(true);
+              }}
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-line bg-[var(--surface-base)] accent-accent"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                {trustExec ? (
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-mint" />
+                ) : (
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber" />
+                )}
+                <span>{t("dialog.execTrustTitle")}</span>
+              </span>
+              <span className="mt-0.5 block text-micro leading-relaxed text-slate-400">
+                {t("dialog.execTrustDesc")}
+              </span>
+            </span>
+          </label>
 
           {error ? (
             <div className="rounded-lg border border-rose/25 bg-rose/[0.06] px-3 py-2 text-meta leading-relaxed text-rose/90">

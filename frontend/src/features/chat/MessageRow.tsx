@@ -806,6 +806,23 @@ export const MessageRow = memo(function MessageRow({
             data-testid="user-message-actions"
             className="flex items-center justify-end gap-1.5 pr-1 text-micro text-slate-500"
           >
+            {message.interjectStatus === "pending" ? (
+              <span
+                data-testid="user-interject-status"
+                className="inline-flex items-center gap-1 rounded-full border border-amber/35 bg-amber/10 px-2 py-0.5 text-[11px] font-medium text-amber"
+              >
+                <Clock3 className="h-2.5 w-2.5" />
+                <span>{t("chat.interjectStatusPending")}</span>
+              </span>
+            ) : message.interjectStatus === "applied" ? (
+              <span
+                data-testid="user-interject-status"
+                className="inline-flex items-center gap-1 rounded-full border border-mint/35 bg-mint/10 px-2 py-0.5 text-[11px] font-medium text-mint"
+              >
+                <Check className="h-2.5 w-2.5" />
+                <span>{t("chat.interjectStatusApplied")}</span>
+              </span>
+            ) : null}
             {timeLabel ? (
               <span title={message.createdAt} className="select-none tabular-nums">
                 {timeLabel}

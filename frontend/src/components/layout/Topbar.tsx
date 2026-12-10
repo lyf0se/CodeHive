@@ -74,6 +74,29 @@ export function Topbar({
     staleTime: 30_000,
   });
 
+  const execTrust = useQuery({
+    queryKey: ["exec-trust", current?.id],
+    queryFn: () => api.execTrust(current!.id),
+    enabled: sandboxMenuOpen && Boolean(current?.id),
+    retry: false,
+  });
+
+  const grantExecTrust = useMutation({
+    mutationFn: () => api.setExecTrust(current!.id, true),
+    onSuccess: () => {
+      toast.success(t("set.trustSaved"));
+      if (current?.id) {
+        void queryClient.invalidateQueries({ queryKey: ["exec-trust", current.id] });
+        void queryClient.invalidateQueries({ queryKey: ["skills", current.id] });
+        void queryClient.invalidateQueries({ queryKey: ["mcp", current.id] });
+      }
+      void queryClient.invalidateQueries({ queryKey: ["sandbox-status"] });
+    },
+    onError: (err: Error) => {
+      toast.error(t("set.trustFailed"), { description: err.message });
+    },
+  });
+
   const switchSandboxMode = useMutation({
     mutationFn: (mode: "subprocess" | "docker") => api.setSandboxMode(mode),
     onSuccess: (next: SandboxStatus) => {
@@ -311,6 +334,38 @@ export function Topbar({
                     );
                   })}
                 </div>
+
+                {execTrust.data && !execTrust.data.trusted && !execTrust.data.global_allow ? (
+                  <div
+                    data-testid="sandbox-untrusted-warning"
+                    className="mt-2.5 rounded-lg border border-amber/35 bg-amber/[0.08] px-2.5 py-2 text-micro"
+                  >
+                    <div className="flex items-start gap-1.5 text-amber">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="font-medium text-slate-100">
+                          {t("sandbox.untrustedWorkspaceTitle")}
+                        </div>
+                        <p className="mt-0.5 leading-relaxed text-slate-400">
+                          {t("sandbox.untrustedWorkspaceDesc")}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={grantExecTrust.isPending}
+                      onClick={() => grantExecTrust.mutate()}
+                      className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1 rounded-md border border-amber/40 bg-amber/15 px-2 py-1 font-medium text-amber transition-colors hover:bg-amber/25 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <ShieldCheck className="h-3 w-3" />
+                      <span>
+                        {grantExecTrust.isPending
+                          ? t("sandbox.grantingTrust")
+                          : t("sandbox.grantTrustNow")}
+                      </span>
+                    </button>
+                  </div>
+                ) : null}
 
                 <div
                   className={cn(

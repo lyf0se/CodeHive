@@ -276,6 +276,137 @@ describe("ComposerSeat", () => {
     expect(onInterject).toHaveBeenCalledTimes(2);
   });
 
+  it("渲染「后续消息」托盘并支持折叠、提升插话、内联编辑保存与删除", async () => {
+    const user = userEvent.setup();
+    const removeQueued = vi.fn();
+    const onEditQueued = vi.fn();
+    const onPromoteQueued = vi.fn();
+
+    render(
+      <ComposerSeat
+        input=""
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending
+        hasIndex
+        hasConversation
+        sendBehavior="queue"
+        queued={[
+          { id: "q1", text: "第一条后续指令", workspaceId: "w1", conversationId: "c1" },
+          { id: "q2", text: "第二条后续指令", workspaceId: "w1", conversationId: "c1" },
+        ]}
+        removeQueued={removeQueued}
+        onEditQueued={onEditQueued}
+        onPromoteQueued={onPromoteQueued}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={vi.fn()}
+        onSendPlain={vi.fn()}
+        onInterject={vi.fn()}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={12.3}
+        modelLabel={undefined}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    const tray = screen.getByTestId("queued-tray");
+    expect(tray).toHaveTextContent("后续消息");
+    expect(screen.getByTestId("queued-count")).toHaveTextContent("2");
+    expect(tray).toHaveTextContent("当前任务完成后自动发送");
+
+    // 提升第一条为立即插话
+    const promoteBtns = screen.getAllByRole("button", { name: "立即插话" });
+    await user.click(promoteBtns[0]);
+    expect(onPromoteQueued).toHaveBeenCalledWith("q1");
+
+    // 内联编辑第二条后保存
+    const editBtns = screen.getAllByRole("button", { name: "编辑后续消息" });
+    await user.click(editBtns[1]);
+    const editInput = screen.getByDisplayValue("第二条后续指令");
+    await user.clear(editInput);
+    await user.type(editInput, "改后的后续指令");
+    await user.click(screen.getByRole("button", { name: "保存" }));
+    expect(onEditQueued).toHaveBeenCalledWith("q2", "改后的后续指令");
+
+    // 删除第一条
+    const removeBtns = screen.getAllByRole("button", { name: "移除排队消息" });
+    await user.click(removeBtns[0]);
+    expect(removeQueued).toHaveBeenCalledWith("q1");
+
+    // 折叠与展开托盘
+    await user.click(screen.getByTestId("queued-tray-toggle"));
+    expect(screen.queryByTestId("queued-message")).toBeNull();
+    await user.click(screen.getByTestId("queued-tray-toggle"));
+    expect(screen.getAllByTestId("queued-message")).toHaveLength(2);
+  });
+
+  it("sendBehavior 为 interject 时将「插话」设为主按钮且 Enter 默认触发插话", async () => {
+    const onSend = vi.fn();
+    const onInterject = vi.fn();
+    render(
+      <ComposerSeat
+        input="立即纠正方向"
+        composerRef={{ current: null }}
+        onInputChange={vi.fn()}
+        pending
+        hasIndex
+        hasConversation
+        sendBehavior="interject"
+        queued={[]}
+        removeQueued={vi.fn()}
+        menu={null}
+        setMenu={vi.fn()}
+        menuIndex={0}
+        setMenuIndex={vi.fn()}
+        menuListRef={{ current: null }}
+        menuOptions={[]}
+        menuTotal={0}
+        addMenuSkills={[]}
+        onInsertCommand={vi.fn()}
+        onPickSkill={vi.fn()}
+        onPickFile={vi.fn()}
+        onOpenSkillDetail={vi.fn()}
+        onSend={onSend}
+        onSendPlain={vi.fn()}
+        onInterject={onInterject}
+        onStop={vi.fn()}
+        promptDialog={null}
+        onPromptDialogChange={vi.fn()}
+        onSubmitPrompt={vi.fn()}
+        usedPct={12.3}
+        modelLabel={undefined}
+        onOpenContext={vi.fn()}
+        onOpenModelSettings={vi.fn()}
+      />,
+    );
+
+    const interjectBtn = screen.getByRole("button", { name: "插话" });
+    const queueBtn = screen.getByRole("button", { name: "排队" });
+    expect(interjectBtn).toHaveAttribute("data-primary", "true");
+    expect(queueBtn).toHaveAttribute("data-primary", "false");
+
+    const textarea = screen.getByRole("textbox");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(onInterject).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
   it("不再在输入框底栏渲染重复的容器强隔离开关，访问权限选择器置于发送按钮旁", () => {
     renderSeat({
       requireIsolation: true,

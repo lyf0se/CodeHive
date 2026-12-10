@@ -77,6 +77,7 @@ from .events import (
     MessageStartEvent,
     MessageUpdateEvent,
     RetryEvent,
+    SteerAppliedEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
     ToolExecutionUpdateEvent,
@@ -864,6 +865,19 @@ async def run_agent_loop(
     def _drain_follow() -> list[AgentMessage]:
         return drain_queue(follow_up_queue, _follow_mode)
 
+    def _make_steer_applied_event(steered: Sequence[AgentMessage]) -> SteerAppliedEvent:
+        msg_ids = tuple(
+            str((item.metadata or {}).get("message_id") or "").strip()
+            for item in steered
+            if str((item.metadata or {}).get("message_id") or "").strip()
+        )
+        texts = tuple(
+            item.text_content().strip()[:200]
+            for item in steered
+            if item.text_content().strip()
+        )
+        return SteerAppliedEvent(message_ids=msg_ids, texts=texts)
+
     def _record_msg(msg: AgentMessage) -> None:
         messages.append(msg)
         if on_append_message is not None:
@@ -1132,6 +1146,7 @@ async def run_agent_loop(
                     _record_msg(steer_msg)
                     turn_messages.append(steer_msg)
                 if steered:
+                    yield _make_steer_applied_event(steered)
                     route_reason = "user"
 
                 # 每轮重算动态工具 Schema 与提示，并在转换消息前预解析本轮动态路由模型。
@@ -1599,6 +1614,7 @@ async def run_agent_loop(
                         for steer_msg in steered:
                             _record_msg(steer_msg)
                             turn_messages.append(steer_msg)
+                        yield _make_steer_applied_event(steered)
                         if round_idx < rounds_limit:
                             route_reason = "user"
                             continue
@@ -1712,9 +1728,12 @@ async def run_agent_loop(
                         continue
                     # W2-P2-3：末轮无法再开新一轮消费 steering，必须一次性排空队列，
                     # 否则 one-at-a-time 下第 2 条及之后的插话会永久滞留、被静默丢弃。
-                    for steer_msg in drain_queue(steering_queue, "all"):
+                    tail_steered = drain_queue(steering_queue, "all")
+                    for steer_msg in tail_steered:
                         _record_msg(steer_msg)
                         turn_messages.append(steer_msg)
+                    if tail_steered:
+                        yield _make_steer_applied_event(tail_steered)
                     route_reason = "user"
                 else:
                     # 正常工具批次完成后，无论进入下一轮还是末轮强汇总，显式设为 tool_continuation，

@@ -407,7 +407,10 @@ export function AiPanel({
     loadingEarlier,
     loadEarlier,
     queued,
+    queuePaused,
     removeQueued,
+    editQueued,
+    promoteQueued,
     conversationId,
     conversations,
     conversationQuery,
@@ -1448,7 +1451,10 @@ export function AiPanel({
             hasConversation={Boolean(conversationId)}
             sendBehavior={sendBehavior}
             queued={queued}
+            queuePaused={queuePaused}
             removeQueued={removeQueued}
+            onEditQueued={editQueued}
+            onPromoteQueued={promoteQueued}
             menu={menu}
             setMenu={setMenu}
             menuIndex={menuIndex}

@@ -44,30 +44,41 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("二次复查回归 · follow_up 多轮渲染与队列暂停重置", () => {
-  it("follow_up 触发 turn_done/turn_start 时，严格按 [u1, a1, u2, a2] 渲染且 Turn2 内容写入 a2", async () => {
+describe("二次复查回归 · 后续消息排队自动出队、turn_done 兼容与 steer_applied 分发", () => {
+  it("运行中 send() 先暂存后续消息队列，当前流完成后自动按 [u1, a1, u2, a2] 出队续发", async () => {
     vi.spyOn(api, "conversations").mockResolvedValue([]);
-    vi.spyOn(api, "followUp").mockResolvedValue({
-      ok: true,
-      message_id: "u2-db-id",
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
     });
 
-    let streamHandlers: ChatStreamHandlers | undefined;
-    let releaseStream!: () => void;
-    const streamGate = new Promise<void>((resolve) => {
-      releaseStream = resolve;
-    });
-
-    vi.spyOn(api, "chatStream").mockImplementation(async (_wsId, _body, handlers) => {
-      streamHandlers = handlers;
-      handlers.onMeta?.({
-        conversation_id: "conv-fu-1",
-        citations: [],
-        injection_warnings: [],
+    const chatStreamSpy = vi
+      .spyOn(api, "chatStream")
+      .mockImplementationOnce(async (_wsId, _body, handlers) => {
+        handlers.onMeta?.({
+          conversation_id: "conv-fu-1",
+          citations: [],
+          injection_warnings: [],
+        });
+        handlers.onDelta?.("第一轮回答");
+        await firstGate;
+        handlers.onDone?.({
+          conversation_id: "conv-fu-1",
+          message_id: "a1-db-id",
+          citations: [],
+          content: "第一轮完整回答",
+        });
+      })
+      .mockImplementationOnce(async (_wsId, _body, handlers) => {
+        handlers.onDelta?.("第二轮回答");
+        handlers.onDone?.({
+          conversation_id: "conv-fu-1",
+          message_id: "a2-db-id",
+          citations: [],
+          content: "第二轮回答",
+        });
       });
-      handlers.onDelta?.("第一轮回答");
-      await streamGate;
-    });
 
     const { result } = renderHook(() => useChatSession("ws-fu"), {
       wrapper: createTestWrapper(),
@@ -83,56 +94,40 @@ describe("二次复查回归 · follow_up 多轮渲染与队列暂停重置", ()
       expect(result.current.conversationId).toBe("conv-fu-1");
     });
 
-    // 运行期间通过 follow_up 追加第二条用户消息
+    // 运行期间发送追问先进入「后续消息」队列，不提前写入会话气泡
     await act(async () => {
       await result.current.send("第二条追问");
     });
-
+    expect(result.current.queued.map((q) => q.text)).toEqual(["第二条追问"]);
     expect(result.current.messages.map((m) => [m.role, m.content])).toEqual([
       ["user", "第一条问题"],
       ["assistant", "第一轮回答"],
-      ["user", "第二条追问"],
     ]);
 
-    // 后端 Turn 1 结算、开启 Turn 2、输出 Turn 2 增量与最终 done
+    // 第一轮完成后自动出队发送第二条并完成渲染
     act(() => {
-      streamHandlers?.onTurnDone?.({
-        conversation_id: "conv-fu-1",
-        message_id: "a1-db-id",
-        citations: [],
-        content: "第一轮完整回答",
-      });
-      streamHandlers?.onTurnStart?.({
-        turn_index: 2,
-        user_message_ids: ["u2-db-id"],
-      });
-      streamHandlers?.onDelta?.("第二轮");
-      streamHandlers?.onDelta?.("回答");
-      streamHandlers?.onDone?.({
-        conversation_id: "conv-fu-1",
-        message_id: "a2-db-id",
-        citations: [],
-        content: "第二轮回答",
-      });
-      releaseStream();
+      releaseFirst();
     });
-
     await act(async () => {
       await firstSendPromise;
     });
 
+    await waitFor(() => {
+      expect(chatStreamSpy).toHaveBeenCalledTimes(2);
+      expect(result.current.pending).toBe(false);
+    });
+
     expect(
       result.current.messages.map((m) => ({
-        id: m.id,
         role: m.role,
         content: m.content,
         streaming: Boolean(m.streaming),
       })),
     ).toEqual([
-      { id: expect.any(String), role: "user", content: "第一条问题", streaming: false },
-      { id: "a1-db-id", role: "assistant", content: "第一轮完整回答", streaming: false },
-      { id: "u2-db-id", role: "user", content: "第二条追问", streaming: false },
-      { id: "a2-db-id", role: "assistant", content: "第二轮回答", streaming: false },
+      { role: "user", content: "第一条问题", streaming: false },
+      { role: "assistant", content: "第一轮完整回答", streaming: false },
+      { role: "user", content: "第二条追问", streaming: false },
+      { role: "assistant", content: "第二轮回答", streaming: false },
     ]);
   });
 
@@ -239,19 +234,30 @@ describe("二次复查回归 · follow_up 多轮渲染与队列暂停重置", ()
     });
   });
 
-  it("_consumeChatStreamResponse 正确分发 turn_done 与 turn_start 事件", async () => {
+  it("_consumeChatStreamResponse 正确分发 turn_done、turn_start 与 steer_applied 事件", async () => {
     const onTurnDone = vi.fn();
     const onTurnStart = vi.fn();
+    const onSteerApplied = vi.fn();
     const onDone = vi.fn();
 
     const response = makeSseResponse([
+      'event: steer_applied\ndata: {"message_ids":["u-steer"],"texts":["立即转向"]}\n\n',
       'event: turn_done\ndata: {"conversation_id":"c1","message_id":"a1","citations":[],"content":"r1"}\n\n',
       'event: turn_start\ndata: {"turn_index":2,"user_message_ids":["u2"]}\n\n',
       'event: done\ndata: {"conversation_id":"c1","message_id":"a2","citations":[],"content":"r2"}\n\n',
     ]);
 
-    await _consumeChatStreamResponse(response, { onTurnDone, onTurnStart, onDone });
+    await _consumeChatStreamResponse(response, {
+      onTurnDone,
+      onTurnStart,
+      onSteerApplied,
+      onDone,
+    });
 
+    expect(onSteerApplied).toHaveBeenCalledWith({
+      message_ids: ["u-steer"],
+      texts: ["立即转向"],
+    });
     expect(onTurnDone).toHaveBeenCalledWith(
       expect.objectContaining({ message_id: "a1", content: "r1" }),
     );

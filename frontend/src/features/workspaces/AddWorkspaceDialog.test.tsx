@@ -80,6 +80,9 @@ describe("AddWorkspaceDialog", () => {
     const createSpy = vi
       .spyOn(api, "createLocalWorkspace")
       .mockResolvedValue(makeWorkspace({ root_path: "E:\\Projects\\empty_proj" }));
+    const execTrustSpy = vi
+      .spyOn(api, "setExecTrust")
+      .mockResolvedValue({ trusted: true, global_allow: false });
     vi.spyOn(api, "startIndex").mockResolvedValue({
       id: "job-1",
       workspace_id: "ws-new",
@@ -138,6 +141,62 @@ describe("AddWorkspaceDialog", () => {
         trust_parent: true,
       });
     });
+    expect(execTrustSpy).toHaveBeenCalledWith("ws-new", true);
+  });
+
+  it("本地目录默认勾选「信任此工作区」；切到 Git 仓库默认不勾选，且支持手动切换", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "fsList").mockResolvedValue({
+      path: "D:\\Projects\\demo",
+      parent: "D:\\Projects",
+      entries: [],
+      truncated: false,
+      trusted: true,
+      can_browse_all: true,
+      is_fs_root: false,
+    });
+    const createLocalSpy = vi
+      .spyOn(api, "createLocalWorkspace")
+      .mockResolvedValue(makeWorkspace({ id: "ws-local-untrusted" }));
+    const cloneSpy = vi
+      .spyOn(api, "cloneWorkspace")
+      .mockResolvedValue(makeWorkspace({ id: "ws-git-1", source_type: "git" }));
+    const execTrustSpy = vi
+      .spyOn(api, "setExecTrust")
+      .mockResolvedValue({ trusted: true, global_allow: false });
+    vi.spyOn(api, "startIndex").mockRejectedValue(new Error("skip"));
+
+    const { rerender } = render(<AddWorkspaceDialog open onOpenChange={vi.fn()} />, {
+      wrapper: createWrapper(),
+    });
+
+    const trustCheckbox = await screen.findByTestId("exec-trust-checkbox");
+    expect(trustCheckbox).toBeChecked();
+
+    // 1. 切换到 Git 仓库 Tab 后自动变为不勾选，直接克隆不应授予信任
+    await user.click(screen.getByRole("button", { name: /Git 仓库/ }));
+    expect(screen.getByTestId("exec-trust-checkbox")).not.toBeChecked();
+
+    await user.type(screen.getByPlaceholderText(/spring-petclinic/), "https://github.com/org/repo.git");
+    await user.click(screen.getByRole("button", { name: /克隆并索引/ }));
+    await waitFor(() => {
+      expect(cloneSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(execTrustSpy).not.toHaveBeenCalled();
+
+    // 2. 重新打开弹窗切到本地目录，手动取消勾选后再接入也不授予信任
+    rerender(<AddWorkspaceDialog open={false} onOpenChange={vi.fn()} />);
+    rerender(<AddWorkspaceDialog open onOpenChange={vi.fn()} />);
+
+    const localCheckbox = await screen.findByTestId("exec-trust-checkbox");
+    expect(localCheckbox).toBeChecked();
+    await user.click(localCheckbox);
+    expect(localCheckbox).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: /接入并索引/ }));
+    await waitFor(() => {
+      expect(createLocalSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(execTrustSpy).not.toHaveBeenCalled();
   });
 
   it("停留在磁盘根目录时禁用接入按钮", async () => {

@@ -213,6 +213,8 @@ export interface UiMessage {
   runStatus?: string;
   /** 推理模型的思考过程（流式累积；持久化版本在 steps 里的 thinking 步骤）。 */
   reasoning?: string;
+  /** 中途插话消息的吸收状态（pending：待转向；applied：已被代理吸收）。 */
+  interjectStatus?: "pending" | "applied";
   createdAt?: string;
   failed?: boolean;
   streaming?: boolean;
@@ -886,6 +888,28 @@ export function useChatSession(
           { id: nextAssistantId, role: "assistant", content: "", streaming: true },
         ]);
       },
+      onSteerApplied: (payload) => {
+        if (!isLiveStream()) return;
+        const appliedIds = new Set(payload.message_ids ?? []);
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((item) => {
+            if (item.role !== "user" || item.interjectStatus === "applied") {
+              return item;
+            }
+            if (
+              (appliedIds.size > 0 && appliedIds.has(item.id)) ||
+              (appliedIds.size === 0 && item.interjectStatus === "pending")
+            ) {
+              changed = true;
+              return { ...item, interjectStatus: "applied" as const };
+            }
+            return item;
+          });
+          return changed ? next : prev;
+        });
+        toast.success(t("chat.interjectApplied"));
+      },
       onDone: (done) => {
         if (!isLiveStream()) return;
         finished = true;
@@ -1495,42 +1519,8 @@ export function useChatSession(
         return;
       }
       if (!workspaceId || !text) return;
-      if (conversationId && typeof api.followUp === "function") {
-        const epoch = sessionEpochRef.current;
-        try {
-          const result = await api.followUp(workspaceId, conversationId, text);
-          if (epoch !== sessionEpochRef.current) return;
-          setMessages((prev) => {
-            const userMsg: UiMessage = {
-              id: result.message_id,
-              role: "user",
-              content: text,
-              createdAt: new Date().toISOString(),
-            };
-            const targetBubbleId = turnStartBubbleByUserMsgIdRef.current.get(
-              result.message_id,
-            );
-            if (targetBubbleId) {
-              turnStartBubbleByUserMsgIdRef.current.delete(result.message_id);
-              const resolvedBubbleId =
-                bubbleIdAliasRef.current.get(targetBubbleId) ?? targetBubbleId;
-              const idx = prev.findIndex(
-                (item) =>
-                  item.id === targetBubbleId || item.id === resolvedBubbleId,
-              );
-              if (idx >= 0) {
-                return [...prev.slice(0, idx), userMsg, ...prev.slice(idx)];
-              }
-            }
-            return [...prev, userMsg];
-          });
-          setInput("");
-          return;
-        } catch {
-          if (epoch !== sessionEpochRef.current) return;
-          // 活跃流刚结束或暂不可追加时平滑回退本地队列
-        }
-      }
+      // 统一将运行中的排队消息放入「后续消息」面板，当前流完成后自动按序出队发送，
+      // 避免尚未发送的追问提前混入聊天历史或显示为普通气泡。
       updateCurrentQueue((items) => [
         ...items,
         {
@@ -1550,6 +1540,29 @@ export function useChatSession(
     updateCurrentQueue((items) => items.filter((item) => item.id !== id));
   };
 
+  const editQueued = (id: string, nextText: string) => {
+    const trimmed = nextText.trim();
+    if (!trimmed) {
+      removeQueued(id);
+      return;
+    }
+    updateCurrentQueue((items) =>
+      items.map((item) => (item.id === id ? { ...item, text: trimmed } : item)),
+    );
+  };
+
+  const promoteQueued = (id: string) => {
+    const target = queued.find((item) => item.id === id);
+    if (!target) return;
+    updateCurrentQueue((items) => items.filter((item) => item.id !== id));
+    if (pending && conversationId && workspaceId) {
+      void interject(target.text);
+      return;
+    }
+    setQueuePaused(false);
+    void runStream(target.text);
+  };
+
   const interject = async (override?: string) => {
     const text = (override ?? input).trim();
     if (!text) return;
@@ -1559,22 +1572,18 @@ export function useChatSession(
     }
     try {
       const result = await api.interject(workspaceId, conversationId, text);
-      setMessages((prev) => {
-        const record: UiMessage = {
+      setMessages((prev) => [
+        ...prev,
+        {
           id: result.message_id,
           role: "user",
           content: text,
           createdAt: new Date().toISOString(),
-        };
-        const streamingIndex = prev.findIndex((item) => item.streaming);
-        if (streamingIndex === -1) return [...prev, record];
-        return [
-          ...prev.slice(0, streamingIndex),
-          record,
-          ...prev.slice(streamingIndex),
-        ];
-      });
+          interjectStatus: "pending",
+        },
+      ]);
       setInput("");
+      toast.info(t("chat.interjectSent"));
     } catch (error) {
       updateCurrentQueue((items) => [
         ...items,
@@ -1713,7 +1722,10 @@ export function useChatSession(
     loadingEarlier,
     loadEarlier,
     queued,
+    queuePaused,
     removeQueued,
+    editQueued,
+    promoteQueued,
     interaction,
     resolveInteraction,
     stop: stopAll,

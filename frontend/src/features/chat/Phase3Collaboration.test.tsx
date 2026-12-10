@@ -770,14 +770,16 @@ describe("Phase 3 · MessageListSeat props-only 透传集成", () => {
   });
 });
 
-describe("useChatSession follow_up 与停止保留队列行为", () => {
-  it("流式生成中存在 conversationId 时优先调用 api.followUp，失败时回退本地队列；stop() 保留队列不误删", async () => {
+describe("useChatSession 后续消息队列与插话转向闭环", () => {
+  it("流式生成中 send() 统一进入后续消息队列，支持编辑/提升插话/状态切换；stop() 保留队列并暂停自动出队", async () => {
     let resolveFirstStream!: () => void;
     const firstStreamGate = new Promise<void>((resolve) => {
       resolveFirstStream = resolve;
     });
+    let activeHandlers: ChatStreamHandlers | undefined;
 
     vi.spyOn(api, "chatStream").mockImplementation(async (_wsId, _body, handlers) => {
+      activeHandlers = handlers;
       handlers.onMeta?.({
         conversation_id: "conv-queue-1",
         citations: [],
@@ -791,10 +793,9 @@ describe("useChatSession follow_up 与停止保留队列行为", () => {
         content: "第一轮完成",
       });
     });
-    const followUpSpy = vi
-      .spyOn(api, "followUp")
-      .mockResolvedValueOnce({ ok: true, message_id: "m-follow-1" })
-      .mockRejectedValueOnce(new Error("no_active_stream"));
+    const interjectSpy = vi
+      .spyOn(api, "interject")
+      .mockResolvedValue({ ok: true, message_id: "m-steer-1" });
 
     const { result } = renderHook(() => useChatSession("ws-1"), {
       wrapper: createTestWrapper(),
@@ -810,21 +811,44 @@ describe("useChatSession follow_up 与停止保留队列行为", () => {
       expect(result.current.conversationId).toBe("conv-queue-1");
     });
 
-    // 1. 活跃流存在 conversationId：优先调后端 followUp
+    // 1. 运行中 send() 不再提前落成普通聊天气泡，而是进入后续消息队列
     await act(async () => {
-      await result.current.send("后端续发指令");
+      await result.current.send("后续指令 A");
+      await result.current.send("后续指令 B");
     });
-    expect(followUpSpy).toHaveBeenCalledWith("ws-1", "conv-queue-1", "后端续发指令");
-    expect(result.current.messages.some((m) => m.content === "后端续发指令")).toBe(true);
-    expect(result.current.queued).toHaveLength(0);
+    expect(result.current.queued.map((q) => q.text)).toEqual(["后续指令 A", "后续指令 B"]);
+    expect(result.current.messages.some((m) => m.content === "后续指令 A")).toBe(false);
 
-    // 2. followUp 失败（例如 409）时平滑回退本地 queued 队列
+    // 2. 支持编辑队列条目
+    const targetAId = result.current.queued[0].id;
+    act(() => {
+      result.current.editQueued(targetAId, "改用 ego-browser 验证");
+    });
+    expect(result.current.queued.map((q) => q.text)).toEqual([
+      "改用 ego-browser 验证",
+      "后续指令 B",
+    ]);
+
+    // 3. 提升为立即插话：追加到末尾（不倒跳到助手气泡前面），先标 pending，收到 steer_applied 后转 applied
     await act(async () => {
-      await result.current.send("本地兜底排队消息");
+      result.current.promoteQueued(targetAId);
     });
-    expect(result.current.queued.map((q) => q.text)).toEqual(["本地兜底排队消息"]);
+    await waitFor(() => {
+      expect(interjectSpy).toHaveBeenCalledWith("ws-1", "conv-queue-1", "改用 ego-browser 验证");
+    });
+    expect(result.current.queued.map((q) => q.text)).toEqual(["后续指令 B"]);
+    const lastMsg = result.current.messages[result.current.messages.length - 1];
+    expect(lastMsg.role).toBe("user");
+    expect(lastMsg.content).toBe("改用 ego-browser 验证");
+    expect(lastMsg.interjectStatus).toBe("pending");
 
-    // 3. 点击 stop() 停止当前生成时保留本地排队消息，不误清空且暂停自动出队
+    act(() => {
+      activeHandlers?.onSteerApplied?.({ message_ids: ["m-steer-1"] });
+    });
+    const updatedLast = result.current.messages.find((m) => m.id === "m-steer-1");
+    expect(updatedLast?.interjectStatus).toBe("applied");
+
+    // 4. 点击 stop() 停止当前生成时保留本地排队消息，不误清空且暂停自动出队
     act(() => {
       result.current.stop();
       resolveFirstStream();
@@ -833,6 +857,7 @@ describe("useChatSession follow_up 与停止保留队列行为", () => {
       await firstPromise;
     });
     expect(result.current.pending).toBe(false);
-    expect(result.current.queued.map((q) => q.text)).toEqual(["本地兜底排队消息"]);
+    expect(result.current.queuePaused).toBe(true);
+    expect(result.current.queued.map((q) => q.text)).toEqual(["后续指令 B"]);
   });
 });

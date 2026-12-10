@@ -111,6 +111,7 @@ describe("Topbar sandbox switcher", () => {
       error: "",
     });
     vi.spyOn(api, "sandboxStatus").mockResolvedValue(makeStatus());
+    vi.spyOn(api, "execTrust").mockResolvedValue({ trusted: true, global_allow: false });
     const setSpy = vi
       .spyOn(api, "setSandboxMode")
       .mockResolvedValue(
@@ -148,5 +149,53 @@ describe("Topbar sandbox switcher", () => {
     await user.click(screen.getByRole("button", { name: /前往安全设置/ }));
     expect(useSettingsStore.getState().open).toBe(true);
     expect(useSettingsStore.getState().section).toBe("security");
+  });
+
+  it("工作区未授予执行信任时在顶栏沙箱菜单提示锁定 Docker，并支持一键信任", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(api, "gitStatus").mockResolvedValue({
+      available: false,
+      branch: "",
+      changes: [],
+      commits: [],
+      error: "",
+    });
+    vi.spyOn(api, "sandboxStatus").mockResolvedValue(makeStatus());
+    const execTrustSpy = vi
+      .spyOn(api, "execTrust")
+      .mockResolvedValueOnce({ trusted: false, global_allow: false })
+      .mockResolvedValue({ trusted: true, global_allow: false });
+    const setTrustSpy = vi
+      .spyOn(api, "setExecTrust")
+      .mockResolvedValue({ trusted: true, global_allow: false });
+
+    render(
+      <Topbar
+        current={SAMPLE_WORKSPACE}
+        workspaces={[SAMPLE_WORKSPACE]}
+        sideOpen
+        aiOpen
+        panelOpen={false}
+        onMenu={vi.fn()}
+        onCommand={vi.fn()}
+        onToggleSide={vi.fn()}
+        onToggleAi={vi.fn()}
+        onTogglePanel={vi.fn()}
+      />,
+      { wrapper: createWrapper() },
+    );
+
+    await user.click(await screen.findByTestId("sandbox-badge"));
+    const warning = await screen.findByTestId("sandbox-untrusted-warning");
+    expect(warning).toHaveTextContent("当前工作区未授予执行信任");
+    expect(execTrustSpy).toHaveBeenCalledWith(SAMPLE_WORKSPACE.id);
+
+    await user.click(screen.getByRole("button", { name: "一键信任此工作区" }));
+    await waitFor(() => {
+      expect(setTrustSpy).toHaveBeenCalledWith(SAMPLE_WORKSPACE.id, true);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("sandbox-untrusted-warning")).toBeNull();
+    });
   });
 });

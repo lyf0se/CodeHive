@@ -12,12 +12,12 @@ import {
 import { createPortal } from "react-dom";
 import {
   AlertTriangle,
+  ArrowRight,
   ArrowUp,
   AtSign,
   Check,
   ChevronDown,
   ChevronRight,
-  Clock3,
   FileCode2,
   Info,
   ListTodo,
@@ -25,6 +25,7 @@ import {
   Lock,
   MessageSquarePlus,
   Paperclip,
+  Pencil,
   Plus,
   Search,
   Sparkles,
@@ -32,6 +33,7 @@ import {
   SquareCode,
   SquareSlash,
   Timer,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -114,7 +116,10 @@ export function ComposerSeat({
   hasConversation,
   sendBehavior,
   queued,
+  queuePaused = false,
   removeQueued,
+  onEditQueued,
+  onPromoteQueued,
   menu,
   setMenu,
   menuIndex,
@@ -171,7 +176,10 @@ export function ComposerSeat({
   hasConversation: boolean;
   sendBehavior: SendBehavior;
   queued: QueuedMessage[];
+  queuePaused?: boolean;
   removeQueued: (id: string) => void;
+  onEditQueued?: (id: string, text: string) => void;
+  onPromoteQueued?: (id: string) => void;
   menu: ComposerMenu | null;
   setMenu: Dispatch<SetStateAction<ComposerMenu | null>>;
   menuIndex: number;
@@ -246,6 +254,9 @@ export function ComposerSeat({
   const { t } = useI18n();
   const [deleteArmed, setDeleteArmed] = useState(false);
   const deleteArmedTimeoutRef = useRef<number | null>(null);
+  const [queueExpanded, setQueueExpanded] = useState(true);
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueText, setEditingQueueText] = useState("");
   const modeChipRef = useRef<HTMLSpanElement | null>(null);
   const [modeChipWidth, setModeChipWidth] = useState(0);
   const [composerScrollTop, setComposerScrollTop] = useState(0);
@@ -881,6 +892,157 @@ export function ComposerSeat({
           <span>{t("chat.visionNotSupportedWarning")}</span>
         </div>
       ) : null}
+      {queued.length > 0 ? (
+        <div
+          data-testid="queued-tray"
+          className="mb-2 overflow-hidden rounded-xl border border-line bg-[var(--surface-raised)] shadow-[0_1px_3px_rgba(15,23,42,0.06)]"
+        >
+          <button
+            type="button"
+            data-testid="queued-tray-toggle"
+            aria-expanded={queueExpanded}
+            onClick={() => setQueueExpanded((open) => !open)}
+            className={cn(
+              "flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[var(--surface-hover)]/60",
+              queueExpanded && "border-b border-line/70",
+            )}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-meta font-medium text-slate-100">
+                {t("chat.followUpHeader")}
+              </span>
+              <span
+                data-testid="queued-count"
+                className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full border border-line bg-[var(--surface-sunken)] px-1 font-mono text-[11px] font-medium tabular-nums text-slate-300"
+              >
+                {queued.length}
+              </span>
+              <span className="min-w-0 truncate text-micro text-slate-500">
+                {queuePaused ? t("chat.followUpPausedHint") : t("chat.followUpHint")}
+              </span>
+            </div>
+            <ChevronDown
+              className={cn(
+                "h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform duration-150",
+                !queueExpanded && "-rotate-90",
+              )}
+            />
+          </button>
+
+          {queueExpanded ? (
+            <div className="max-h-40 divide-y divide-line/40 overflow-y-auto">
+              {queued.map((item) => {
+                const isEditing = editingQueueId === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    data-testid="queued-message"
+                    className="flex items-center gap-2 px-3 py-1.5 text-ui"
+                  >
+                    {isEditing ? (
+                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={editingQueueText}
+                          onChange={(e) => setEditingQueueText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              onEditQueued?.(item.id, editingQueueText);
+                              setEditingQueueId(null);
+                              setEditingQueueText("");
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setEditingQueueId(null);
+                              setEditingQueueText("");
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded border border-accent/50 bg-[var(--surface-input)] px-2 py-0.5 text-meta text-slate-100 outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onEditQueued?.(item.id, editingQueueText);
+                            setEditingQueueId(null);
+                            setEditingQueueText("");
+                          }}
+                          aria-label={t("chat.saveQueuedEdit")}
+                          title={t("chat.saveQueuedEdit")}
+                          className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-mint transition-colors hover:bg-[var(--surface-hover)]"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingQueueId(null);
+                            setEditingQueueText("");
+                          }}
+                          aria-label={t("chat.cancelQueuedEdit")}
+                          title={t("chat.cancelQueuedEdit")}
+                          className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-slate-400 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-200"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <span
+                          className="min-w-0 flex-1 truncate text-meta text-slate-200"
+                          title={item.text}
+                        >
+                          {item.text}
+                        </span>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onPromoteQueued?.(item.id)}
+                            aria-label={
+                              pending && hasConversation
+                                ? t("chat.promoteQueuedSteer")
+                                : t("chat.promoteQueuedSend")
+                            }
+                            title={
+                              pending && hasConversation
+                                ? t("chat.promoteQueuedSteer")
+                                : t("chat.promoteQueuedSend")
+                            }
+                            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
+                          >
+                            <ArrowRight className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingQueueId(item.id);
+                              setEditingQueueText(item.text);
+                            }}
+                            aria-label={t("chat.editQueued")}
+                            title={t("chat.editQueued")}
+                            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeQueued(item.id)}
+                            aria-label={t("chat.removeQueued")}
+                            title={t("chat.removeQueued")}
+                            className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-slate-400 transition-colors hover:bg-[var(--surface-hover)] hover:text-rose"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div
         onDragOver={(event) => {
           if (!onAddImages) return;
@@ -1011,31 +1173,6 @@ export function ComposerSeat({
                 {t("chat.menuMore", { count: menuTotal - menuOptions.length })}
               </p>
             ) : null}
-          </div>
-        ) : null}
-        {queued.length ? (
-          <div className="mb-1 max-h-20 space-y-1 overflow-y-auto">
-            {queued.map((item) => (
-              <div
-                key={item.id}
-                data-testid="queued-message"
-                className="flex items-center gap-1.5 rounded-md border border-line bg-[var(--surface-sunken)] px-1.5 py-1 text-micro text-slate-400"
-              >
-                <Clock3 className="h-2.5 w-2.5 shrink-0 text-slate-600" />
-                <span className="min-w-0 flex-1 truncate" title={item.text}>
-                  {item.text}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => removeQueued(item.id)}
-                  aria-label={t("chat.removeQueued")}
-                  title={t("chat.removeQueued")}
-                  className="rounded p-0.5 text-slate-600 transition-colors hover:text-slate-300"
-                >
-                  <X className="h-2.5 w-2.5" />
-                </button>
-              </div>
-            ))}
           </div>
         ) : null}
         {dragOver ? (
@@ -1761,30 +1898,56 @@ export function ComposerSeat({
                 >
                   <Square className="h-3 w-3 fill-current" />
                 </button>
-              ) : (
-                <div className="flex items-center gap-1">
-                  {hasConversation ? (
-                    <button
-                      type="button"
-                      onClick={() => void onInterject()}
-                      title={t("chat.interjectHint")}
-                      aria-label={t("chat.interjectAction")}
-                      className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full border border-line text-slate-400 transition-colors hover:border-line-strong hover:bg-[var(--surface-hover)] hover:text-slate-100 active:scale-95"
-                    >
-                      <MessageSquarePlus className="h-3.5 w-3.5" />
-                    </button>
-                  ) : null}
+              ) : (() => {
+                const isInterjectPrimary = sendBehavior === "interject" && hasConversation;
+                const primaryBtnClass =
+                  "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-[var(--accent-solid)] px-2.5 text-micro font-medium text-[var(--accent-on-solid)] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95";
+                const secondaryBtnClass =
+                  "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border border-line bg-[var(--surface-raised)] px-2.5 text-micro font-medium text-slate-200 transition-colors hover:border-line-strong hover:bg-[var(--surface-hover)] active:scale-95";
+                const interjectBtn = hasConversation ? (
                   <button
+                    key="interject"
                     type="button"
-                    onClick={onSend}
-                    title={t("chat.queueAction")}
-                    aria-label={t("chat.queueAction")}
-                    className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-[var(--accent-solid)] text-[var(--accent-on-solid)] transition-[background-color,transform] duration-150 hover:bg-[var(--accent-solid-hover)] active:scale-95"
+                    data-primary={isInterjectPrimary ? "true" : "false"}
+                    onClick={() => void onInterject()}
+                    title={t("chat.interjectHint")}
+                    aria-label={t("chat.interjectAction")}
+                    className={isInterjectPrimary ? primaryBtnClass : secondaryBtnClass}
                   >
-                    <ArrowUp className="h-3.5 w-3.5" />
+                    <MessageSquarePlus className="h-3 w-3" />
+                    <span>{t("chat.interjectAction")}</span>
                   </button>
-                </div>
-              )
+                ) : null;
+                const queueBtn = (
+                  <button
+                    key="queue"
+                    type="button"
+                    data-primary={!isInterjectPrimary ? "true" : "false"}
+                    onClick={onSend}
+                    title={t("chat.queueHint")}
+                    aria-label={t("chat.queueAction")}
+                    className={!isInterjectPrimary ? primaryBtnClass : secondaryBtnClass}
+                  >
+                    <ArrowUp className="h-3 w-3" />
+                    <span>{t("chat.queueAction")}</span>
+                  </button>
+                );
+                return (
+                  <div className="flex items-center gap-1.5">
+                    {isInterjectPrimary ? (
+                      <>
+                        {queueBtn}
+                        {interjectBtn}
+                      </>
+                    ) : (
+                      <>
+                        {interjectBtn}
+                        {queueBtn}
+                      </>
+                    )}
+                  </div>
+                );
+              })()
             ) : (
               <button
                 type="button"

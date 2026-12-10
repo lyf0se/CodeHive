@@ -46,6 +46,7 @@ from app.agent.events import (
     MessageEndEvent,
     MessageUpdateEvent,
     RetryEvent,
+    SteerAppliedEvent,
     ToolExecutionEndEvent,
     ToolExecutionStartEvent,
     ToolExecutionUpdateEvent,
@@ -1645,6 +1646,26 @@ async def stream_chat_events(
                             "error": ev.error,
                         },
                     )
+                elif isinstance(ev, SteerAppliedEvent):
+                    msg_ids = list(ev.message_ids)
+                    texts = list(ev.texts)
+                    summary = "；".join(t for t in texts if t)
+                    steer_text = (
+                        f"已收到你的插话，正在调整方向：{summary}"
+                        if summary
+                        else "已收到你的插话，正在调整方向"
+                    )
+                    steer_step = {
+                        "id": f"steer-{round_seq}-{len(steps)}",
+                        "tool": "user_steer",
+                        "kind": "text",
+                        "text": steer_text,
+                        "status": "done",
+                    }
+                    steps.append(steer_step)
+                    yield "step", dict(steer_step)
+                    yield "steer_applied", {"message_ids": msg_ids, "texts": texts}
+                    await _flush_draft(force=False)
                 elif isinstance(ev, ErrorEvent):
                     yield "error", {"message": ev.error}
                     if not content:

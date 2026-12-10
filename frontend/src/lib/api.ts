@@ -336,6 +336,8 @@ export interface ChatStreamHandlers {
   onTurnDone?: (payload: ChatStreamDone) => void;
   /** 队列后续指令开启新一轮生成时的通知。 */
   onTurnStart?: (payload: { turn_index: number; user_message_ids?: string[] }) => void;
+  /** 运行中插话（steering）已被代理循环正式吸收并进入上下文。 */
+  onSteerApplied?: (payload: { message_ids: string[]; texts?: string[] }) => void;
   /** 压缩生命周期（start / end），用于轻量状态提示。 */
   onCompaction?: (payload: ChatStreamCompaction) => void;
   /** 失败尝试已丢弃、即将重试；前端应清空该气泡已流式的正文与过程片段。 */
@@ -572,6 +574,14 @@ export async function _consumeChatStreamResponse(
       handlers.onTurnStart?.(
         data as unknown as { turn_index: number; user_message_ids?: string[] },
       );
+    } else if (event === "steer_applied") {
+      const ids = Array.isArray(data.message_ids)
+        ? data.message_ids.filter((item): item is string => typeof item === "string")
+        : [];
+      const texts = Array.isArray(data.texts)
+        ? data.texts.filter((item): item is string => typeof item === "string")
+        : [];
+      handlers.onSteerApplied?.({ message_ids: ids, texts });
     } else if (event === "compaction") {
       // 强制压缩生命周期：字段缺失时退回安全默认值，避免未知 payload 中断流。
       handlers.onCompaction?.({

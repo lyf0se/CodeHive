@@ -162,6 +162,15 @@ class AutoRetryEndEvent:
     kind: Literal["auto_retry_end"] = "auto_retry_end"
 
 
+@dataclass(frozen=True, slots=True)
+class SteerAppliedEvent:
+    """用户中途插话（steering）已被运行中循环正式吸收并进入下一轮上下文。"""
+
+    message_ids: tuple[str, ...] = ()
+    texts: tuple[str, ...] = ()
+    kind: Literal["steer_applied"] = "steer_applied"
+
+
 AgentEvent = Union[
     AgentStartEvent,
     TurnStartEvent,
@@ -180,4 +189,5 @@ AgentEvent = Union[
     RetryEvent,
     AutoRetryStartEvent,
     AutoRetryEndEvent,
+    SteerAppliedEvent,
 ]
