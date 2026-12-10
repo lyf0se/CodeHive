@@ -752,3 +752,7 @@ async def test_session_scoped_model_binding_and_thinking_budgets_api(db_session)
             assert by_id[str(c2.id)]["thinking_level"] == "high"
     finally:
         fastapi_app.dependency_overrides.clear()
+        from sqlalchemy import delete as _sa_delete
+
+        await db_session.execute(_sa_delete(Workspace).where(Workspace.id == ws.id))
+        await db_session.commit()

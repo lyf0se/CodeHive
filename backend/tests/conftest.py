@@ -83,6 +83,63 @@ def _protect_real_ai_settings():
         pass
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _cleanup_test_created_workspaces():
+    """测试结束后自动回收本次运行期间遗留的临时测试工作区，防止污染开发库。"""
+    import asyncio
+
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    def _is_temp_workspace_path(raw_path: str | None) -> bool:
+        p = str(raw_path or "")
+        return (
+            "pytest-of-" in p
+            or "\\Temp\\" in p
+            or p.startswith("/tmp/")
+            or p.startswith("/var/folders/")
+        )
+
+    async def _snapshot_ids() -> set[str] | None:
+        tmp_engine = create_async_engine(settings.database_url, poolclass=NullPool)
+        try:
+            async with tmp_engine.connect() as conn:
+                rows = (await conn.execute(text("SELECT id FROM workspaces"))).fetchall()
+                return {str(r[0]) for r in rows}
+        finally:
+            await tmp_engine.dispose()
+
+    async def _sweep(existing_ids: set[str]) -> None:
+        tmp_engine = create_async_engine(settings.database_url, poolclass=NullPool)
+        try:
+            async with tmp_engine.begin() as conn:
+                rows = (await conn.execute(text("SELECT id, root_path FROM workspaces"))).fetchall()
+                target_ids = [
+                    r[0]
+                    for r in rows
+                    if str(r[0]) not in existing_ids and _is_temp_workspace_path(r[1])
+                ]
+                for wid in target_ids:
+                    await conn.execute(text("DELETE FROM workspaces WHERE id = :wid"), {"wid": wid})
+        finally:
+            await tmp_engine.dispose()
+
+    try:
+        existing_ids = asyncio.run(_snapshot_ids())
+    except Exception:  # noqa: BLE001 - 数据库不可用时跳过
+        yield
+        return
+
+    yield
+    if existing_ids is None:
+        return
+    try:
+        asyncio.run(_sweep(existing_ids))
+    except Exception:  # noqa: BLE001 - 清理失败不掩盖测试结论
+        pass
+
+
 @pytest_asyncio.fixture(scope="session", loop_scope="session")
 async def database_ready():
     try:
