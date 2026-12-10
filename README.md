@@ -100,21 +100,22 @@ CodeHive/
 
 ## 快速开始
 
-### 一键启动（推荐）
+### 一键启动（推荐，Windows 原生）
 
-脚本会自动检查并初始化 `.env`、同步依赖、拉起 PostgreSQL 容器（映射至宿主 `5433` 端口避免与本机服务冲突），并在后端与前端就绪后自动打开 <http://127.0.0.1:5173>：
+双击 [start-all.bat](scripts/start-all.bat) 或在项目根目录运行，脚本会自动检查并初始化 `.env`、同步依赖、拉起 PostgreSQL 容器（映射至宿主 `5433` 端口避免与本机服务冲突），并在前后端就绪后自动打开 <http://127.0.0.1:5173>：
 
-```bash
-bash scripts/start-all.sh
+```bat
+scripts\start-all.bat
 ```
 
 常用参数：
 
-```bash
-bash scripts/start-all.sh --no-open                        # 不自动打开浏览器
-bash scripts/start-all.sh --install                        # 强制同步前后端依赖
-bash scripts/start-all.sh --no-docker                      # 复用已有 PostgreSQL 实例
-BACKEND_PORT=8001 FRONTEND_PORT=5174 bash scripts/start-all.sh  # 自定义端口
+```bat
+scripts\start-all.bat --no-open      :: 不自动打开浏览器
+scripts\start-all.bat --install      :: 强制同步前后端依赖
+scripts\start-all.bat --no-docker    :: 复用已有 PostgreSQL 实例
+scripts\start-all.bat --stop         :: 停止后台运行的前后端服务
+set BACKEND_PORT=8001 && set FRONTEND_PORT=5174 && scripts\start-all.bat  :: 自定义端口
 ```
 
 首次启动后，可在工作台直接选择内置示例 `examples/sample-python` 或 `examples/sample-java` 体验完整检索、对话与测试链路。后端健康检查：<http://127.0.0.1:8000/api/health>。
@@ -125,10 +126,10 @@ BACKEND_PORT=8001 FRONTEND_PORT=5174 bash scripts/start-all.sh  # 自定义端�
 # 1. 启动 PostgreSQL 16 + pgvector
 docker compose up -d postgres
 
-# 2. 启动后端（启动时自动执行 alembic upgrade head）
+# 2. 启动后端（启动时自动执行 alembic upgrade head；Windows 建议不加 --reload 以启用异步子进程）
 cd backend
 uv sync
-uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 # 3. 启动前端
 cd ../frontend
