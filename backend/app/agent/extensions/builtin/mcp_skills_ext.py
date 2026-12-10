@@ -25,8 +25,9 @@ from app.agent.tools.base import (
 from app.agent.tools.deferred import create_tool_search_tool
 from app.ai.types import ToolCallBlock, ToolResultBlock
 from app.core.config import settings
+from app.core.security import PathEscapeError, is_binary_bytes, is_link, resolve_within
 from app.mcp import registry as mcp_registry
-from app.skills.registry import discover_skills
+from app.skills.registry import MAX_SKILL_CHARS, MAX_SKILL_FILE_BYTES, discover_skills
 
 from .approval import tool_is_read_only
 
@@ -144,27 +145,115 @@ async def load_mcp_tools_into_registry(
     return mapping
 
 
-async def _exec_list_skills(_args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+_MAX_SKILL_DESC_CHARS = 160
+
+
+def _truncate_skill_desc(text: str) -> str:
+    collapsed = " ".join(str(text or "").split())
+    if len(collapsed) <= _MAX_SKILL_DESC_CHARS:
+        return collapsed
+    return collapsed[: _MAX_SKILL_DESC_CHARS - 1].rstrip() + "…"
+
+
+async def _exec_list_skills(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     skills = discover_skills(ctx.trust_root)
+    query = str((args or {}).get("query") or "").strip().lower()
+    if query:
+        filtered = [
+            s
+            for s in skills
+            if query in s.name.lower() or query in (s.description or "").lower()
+        ]
+    else:
+        filtered = list(skills)
     return ToolExecutionResult.ok_json(
         {
             "ok": True,
             "skills": [
                 {
                     "name": s.name,
-                    "description": s.description,
+                    "description": _truncate_skill_desc(s.description),
                     "source": s.source,
                     "allowed_tools": list(s.allowed_tools),
                 }
-                for s in skills
+                for s in filtered
             ],
-            "count": len(skills),
+            "count": len(filtered),
+            "total_count": len(skills),
+        }
+    )
+
+
+async def _exec_read_skill(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+    """按名称安全读取已发现技能的 SKILL.md 或技能目录内的参考文件。"""
+    raw_name = str((args or {}).get("name") or "").strip()
+    if not raw_name:
+        return ToolExecutionResult.error_json("name is required")
+
+    skills = discover_skills(ctx.trust_root)
+    target_lower = raw_name.lower()
+    matched = next((s for s in skills if s.name.lower() == target_lower), None)
+    if matched is None:
+        available = [s.name for s in skills[:30]]
+        return ToolExecutionResult.error_json(
+            f"skill not found: {raw_name}",
+            extra={"available_skills": available},
+        )
+
+    rel_raw = str((args or {}).get("relative_path") or "SKILL.md").strip() or "SKILL.md"
+    if rel_raw.replace("\\", "/").lstrip("./").lower() == "skill.md":
+        truncated = len(matched.body) > MAX_SKILL_CHARS
+        return ToolExecutionResult.ok_json(
+            {
+                "ok": True,
+                "name": matched.name,
+                "source": matched.source,
+                "allowed_tools": list(matched.allowed_tools),
+                "body": matched.body[:MAX_SKILL_CHARS],
+                "truncated": truncated,
+            }
+        )
+
+    skill_dir = Path(matched.path).parent.resolve()
+    try:
+        target = resolve_within(skill_dir, rel_raw)
+    except (PathEscapeError, ValueError) as exc:
+        return ToolExecutionResult.error_json(f"path escapes skill directory: {exc}")
+
+    if is_link(target):
+        return ToolExecutionResult.error_json(f"symlink is not allowed in skill directory: {rel_raw}")
+    if not target.exists():
+        return ToolExecutionResult.error_json(f"skill file not found: {rel_raw}")
+    if target.is_dir():
+        return ToolExecutionResult.error_json(f"path is a directory, not a file: {rel_raw}")
+    try:
+        size = target.stat().st_size
+        if size > MAX_SKILL_FILE_BYTES:
+            return ToolExecutionResult.error_json(
+                f"skill file is too large ({size} bytes > {MAX_SKILL_FILE_BYTES}): {rel_raw}"
+            )
+        raw_bytes = target.read_bytes()
+    except OSError as exc:
+        return ToolExecutionResult.error_json(f"failed to read skill file {rel_raw}: {exc}")
+
+    if is_binary_bytes(raw_bytes):
+        return ToolExecutionResult.error_json(f"binary skill file cannot be read as text: {rel_raw}")
+
+    text = raw_bytes.decode("utf-8", errors="replace")
+    rel_posix = target.relative_to(skill_dir).as_posix()
+    return ToolExecutionResult.ok_json(
+        {
+            "ok": True,
+            "name": matched.name,
+            "relative_path": rel_posix,
+            "content": text[:MAX_SKILL_CHARS],
+            "truncated": len(text) > MAX_SKILL_CHARS,
         }
     )
 
 
 class MCPSkillsExtension(Extension):
-    """Skills 列表工具、MCP 动态工具桥接与 pre_tool / post_tool Hooks 扩展。"""
+    """Skills 列表/读取工具、MCP 动态工具桥接与 pre_tool / post_tool Hooks 扩展。"""
 
     name = "mcp_skills"
 
@@ -174,9 +263,41 @@ class MCPSkillsExtension(Extension):
                 name="list_skills",
                 label="列出技能",
                 read_only=True,
-                description="发现当前工作区与全局可用的 Skills 技能命令及权限说明。",
-                parameters={"type": "object", "properties": {}},
+                description="发现当前工作区与全局可用的 Skills 技能命令及权限说明，支持按关键词过滤。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "可选关键词，按技能名称或描述做子串过滤",
+                        }
+                    },
+                },
                 execute=_exec_list_skills,
+                source="builtin",
+            )
+        )
+        api.register_tool(
+            ToolDefinition(
+                name="read_skill",
+                label="读取技能",
+                read_only=True,
+                description=(
+                    "按名称安全读取已发现技能（含用户级与内置技能）的 SKILL.md 完整说明或技能目录内参考文件；"
+                    "禁止直接用 read_file 访问工作区外技能路径。"
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "技能名称（来自技能索引或 list_skills）"},
+                        "relative_path": {
+                            "type": "string",
+                            "description": "可选，技能目录内的相对路径，默认读取 SKILL.md",
+                        },
+                    },
+                    "required": ["name"],
+                },
+                execute=_exec_read_skill,
                 source="builtin",
             )
         )

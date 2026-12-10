@@ -1345,6 +1345,30 @@ async def stream_chat_events(
                                 )
                             except Exception:
                                 logger.debug("refresh worktree snapshot failed", exc_info=True)
+                    elif ev.turn_index > 1 and content.strip():
+                        # 内部续轮（如 soft_verify_gate）：先将上一轮已生成的主回答正文归档为 text step 并 promote，
+                        # 避免续轮产生工具调用时将原有正文静默覆盖。
+                        prior_text = sanitize_model_text(content).strip()
+                        if prior_text:
+                            prior_step = {
+                                "id": f"note-turn-{ev.turn_index}-{round_seq}",
+                                "tool": "text",
+                                "kind": "text",
+                                "text": prior_text,
+                                "status": "done",
+                            }
+                            steps.append(prior_step)
+                            yield (
+                                "part",
+                                {
+                                    "kind": "promote_text",
+                                    "id": prior_step["id"],
+                                    "text": prior_text,
+                                },
+                            )
+                            last_tool_round_text = prior_text
+                        content = ""
+                        await _flush_draft(force=False)
                     continue
                 if isinstance(ev, MessageUpdateEvent):
                     se = ev.stream_event
@@ -1386,6 +1410,26 @@ async def stream_chat_events(
 
                     if ev.message.tool_calls():
                         round_text = sanitize_model_text("".join(round_text_chunks) or txt).strip()
+                        # 防丢双保险：若清零 content 前存在尚未归档的前序正文，先独立归档再清空。
+                        prior_carry = sanitize_model_text(content).strip()
+                        if not round_text and prior_carry:
+                            carry_step = {
+                                "id": f"note-carry-{round_seq}",
+                                "tool": "text",
+                                "kind": "text",
+                                "text": prior_carry,
+                                "status": "done",
+                            }
+                            steps.append(carry_step)
+                            yield (
+                                "part",
+                                {
+                                    "kind": "promote_text",
+                                    "id": carry_step["id"],
+                                    "text": prior_carry,
+                                },
+                            )
+                            last_tool_round_text = prior_carry
                         if round_text:
                             note_step = {
                                 "id": f"note-{round_seq}",

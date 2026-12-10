@@ -1,0 +1,712 @@
+"""内置无头浏览器会话管理与安全路由（基于 Playwright，优先复用本机 Chrome/Edge）。"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import time
+import urllib.request
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from app.core.config import settings
+from app.core.security import (
+    PathEscapeError,
+    is_link,
+    is_repo_exec_config_trusted,
+    is_sensitive_relative_path,
+    resolve_within,
+)
+
+logger = logging.getLogger(__name__)
+
+VIEWPORT_PRESETS: dict[str, dict[str, int]] = {
+    "desktop": {"width": 1280, "height": 800},
+    "mobile": {"width": 390, "height": 844},
+}
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_DANGEROUS_SCHEMES = frozenset(
+    {"javascript", "vbscript", "chrome", "chrome-extension", "edge", "about", "data", "blob"}
+)
+_MAX_CONSOLE_BUFFER = 200
+_MAX_EVAL_RESULT_CHARS = 12_000
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserConsoleEntry:
+    """浏览器控制台输出或未捕获异常条目。"""
+
+    level: str
+    text: str
+    location: str = ""
+    timestamp_ms: int = 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "level": self.level,
+            "text": self.text,
+            "location": self.location,
+            "timestamp_ms": self.timestamp_ms,
+        }
+
+
+@dataclass
+class BrowserSession:
+    """按会话隔离的无头浏览器上下文与页面状态。"""
+
+    session_id: str
+    workspace_root: Path
+    trusted: bool
+    context: Any
+    page: Any
+    console_logs: deque[BrowserConsoleEntry] = field(
+        default_factory=lambda: deque(maxlen=_MAX_CONSOLE_BUFFER)
+    )
+    page_errors: deque[BrowserConsoleEntry] = field(
+        default_factory=lambda: deque(maxlen=_MAX_CONSOLE_BUFFER)
+    )
+    last_used: float = field(default_factory=time.monotonic)
+    current_url: str = ""
+    viewport: dict[str, int] = field(default_factory=lambda: dict(VIEWPORT_PRESETS["desktop"]))
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def _is_loopback_host(host: str) -> bool:
+    return host.strip().lower().strip("[]") in _LOOPBACK_HOSTS
+
+
+def _file_uri_to_path(uri: str) -> Path:
+    parsed = urlsplit(uri)
+    raw_path = urllib.request.url2pathname(unquote(parsed.path or ""))
+    return Path(raw_path)
+
+
+def _validate_local_file(workspace_root: Path, candidate: Path | str) -> Path:
+    root = workspace_root.expanduser().resolve()
+    try:
+        resolved = resolve_within(root, candidate)
+    except PathEscapeError as exc:
+        raise ValueError(f"path escapes workspace root: {candidate}") from exc
+    if is_link(resolved):
+        raise ValueError(f"symlink is not allowed: {candidate}")
+    if not resolved.exists():
+        raise FileNotFoundError(f"file not found: {candidate}")
+    if not resolved.is_file():
+        raise ValueError(f"target is not a file: {candidate}")
+    rel = resolved.relative_to(root).as_posix()
+    if is_sensitive_relative_path(rel):
+        raise ValueError(f"sensitive path is forbidden: {rel}")
+    return resolved
+
+
+def resolve_browser_target(
+    raw_target: str,
+    *,
+    workspace_root: Path,
+    trusted: bool,
+    allow_external: bool = False,
+) -> tuple[str, str]:
+    """校验并规范化浏览器目标地址，返回 ``(normalized_url, target_kind)``。"""
+    target = str(raw_target or "").strip()
+    if not target:
+        raise ValueError("target is required")
+
+    parsed = urlsplit(target)
+    scheme = parsed.scheme.lower()
+
+    # Windows 盘符路径（如 D:\...）会被 urlsplit 解析为单字母 scheme，需排除盘符误判。
+    has_explicit_scheme = bool(scheme) and (len(scheme) > 1 or target.lower().startswith("file:"))
+    if has_explicit_scheme:
+        if scheme in _DANGEROUS_SCHEMES:
+            raise ValueError(f"disallowed URL scheme: {scheme}")
+        if scheme in {"http", "https"}:
+            host = (parsed.hostname or "").strip().lower()
+            if not host:
+                raise ValueError("URL host is required")
+            if _is_loopback_host(host):
+                if not trusted:
+                    raise ValueError(
+                        "未信任工作区禁止访问宿主机回环服务，请先在设置中开启「信任工作区」"
+                    )
+                return target, "url"
+            if not (trusted and allow_external):
+                raise ValueError(
+                    "外部网络 URL 已被安全策略拦截（仅受信任工作区且开启 browser_allow_external_urls 时允许）"
+                )
+            return target, "url"
+        if scheme == "file":
+            local_path = _file_uri_to_path(target)
+            resolved = _validate_local_file(workspace_root, local_path)
+            return resolved.as_uri(), "local_file"
+        raise ValueError(f"unsupported URL scheme: {scheme}")
+
+    resolved = _validate_local_file(workspace_root, target)
+    return resolved.as_uri(), "local_file"
+
+
+def _resolve_viewport(
+    preset: str | None = None,
+    width: int | None = None,
+    height: int | None = None,
+) -> dict[str, int]:
+    if preset:
+        key = preset.strip().lower()
+        if key not in VIEWPORT_PRESETS:
+            raise ValueError(f"unknown viewport preset: {preset} (expected desktop or mobile)")
+        return dict(VIEWPORT_PRESETS[key])
+    if width is not None or height is not None:
+        w = int(width if width is not None else VIEWPORT_PRESETS["desktop"]["width"])
+        h = int(height if height is not None else VIEWPORT_PRESETS["desktop"]["height"])
+        if not (200 <= w <= 3840 and 200 <= h <= 3840):
+            raise ValueError("viewport width and height must be between 200 and 3840")
+        return {"width": w, "height": h}
+    return dict(VIEWPORT_PRESETS["desktop"])
+
+
+class BrowserSessionManager:
+    """管理基于 Playwright 的无头浏览器实例与按会话隔离页面。"""
+
+    def __init__(self, *, idle_timeout_s: float | None = None) -> None:
+        self._idle_timeout_s = float(
+            idle_timeout_s if idle_timeout_s is not None else settings.browser_idle_timeout_s
+        )
+        self._playwright: Any = None
+        self._browser: Any = None
+        self._browser_channel: str = ""
+        self._sessions: dict[str, BrowserSession] = {}
+        self._manager_lock = asyncio.Lock()
+
+    async def _ensure_browser(self) -> Any:
+        if self._browser is not None:
+            try:
+                if self._browser.is_connected():
+                    return self._browser
+            except Exception:
+                pass
+            await self._close_browser_process()
+
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                "playwright 未安装，无法启动内置无头浏览器（请在 backend 执行 uv sync）"
+            ) from exc
+
+        self._playwright = await async_playwright().start()
+        launch_args = [
+            "--enable-webgl",
+            "--ignore-gpu-blocklist",
+            "--no-first-run",
+            "--no-default-browser-check",
+        ]
+        custom_exe = str(getattr(settings, "browser_executable_path", "") or "").strip()
+        if custom_exe:
+            self._browser = await self._playwright.chromium.launch(
+                executable_path=custom_exe,
+                headless=True,
+                args=launch_args,
+            )
+            self._browser_channel = f"custom:{custom_exe}"
+            return self._browser
+
+        last_err: Exception | None = None
+        for channel in ("chrome", "msedge", None):
+            try:
+                kwargs: dict[str, Any] = {"headless": True, "args": launch_args}
+                if channel is not None:
+                    kwargs["channel"] = channel
+                self._browser = await self._playwright.chromium.launch(**kwargs)
+                self._browser_channel = channel or "chromium"
+                return self._browser
+            except Exception as exc:
+                last_err = exc
+                logger.debug("launch headless browser channel=%s failed: %s", channel, exc)
+
+        await self._close_browser_process()
+        raise RuntimeError(f"未能启动无头浏览器（Chrome/Edge/Chromium 均不可用）：{last_err}")
+
+    async def _close_browser_process(self) -> None:
+        browser = self._browser
+        pw = self._playwright
+        self._browser = None
+        self._playwright = None
+        self._browser_channel = ""
+        if browser is not None:
+            try:
+                await browser.close()
+            except Exception:
+                pass
+        if pw is not None:
+            try:
+                await pw.stop()
+            except Exception:
+                pass
+
+    async def _evict_idle_locked(self) -> None:
+        if self._idle_timeout_s <= 0:
+            return
+        now = time.monotonic()
+        expired = [
+            sid
+            for sid, sess in self._sessions.items()
+            if (now - sess.last_used) > self._idle_timeout_s
+        ]
+        for sid in expired:
+            sess = self._sessions.pop(sid, None)
+            if sess is not None:
+                try:
+                    await sess.context.close()
+                except Exception:
+                    pass
+
+    def _build_route_handler(self, workspace_root: Path, trusted: bool, allow_external: bool):
+        root_resolved = workspace_root.expanduser().resolve()
+
+        async def _route_handler(route: Any) -> None:
+            req_url = str(route.request.url or "")
+            parsed = urlsplit(req_url)
+            scheme = parsed.scheme.lower()
+            if scheme in {"data", "blob", "about"}:
+                await route.continue_()
+                return
+            if scheme == "file":
+                try:
+                    local_path = _file_uri_to_path(req_url)
+                    _validate_local_file(root_resolved, local_path)
+                    await route.continue_()
+                except Exception:
+                    await route.abort("blockedbyclient")
+                return
+            if scheme in {"http", "https"}:
+                host = (parsed.hostname or "").strip().lower()
+                if _is_loopback_host(host) and trusted:
+                    await route.continue_()
+                    return
+                if trusted and allow_external:
+                    await route.continue_()
+                    return
+                await route.abort("blockedbyclient")
+                return
+            await route.abort("blockedbyclient")
+
+        return _route_handler
+
+    async def _get_or_create_session(
+        self,
+        session_id: str,
+        *,
+        workspace_root: Path,
+        trusted: bool,
+        viewport: dict[str, int],
+    ) -> BrowserSession:
+        allow_external = bool(getattr(settings, "browser_allow_external_urls", False))
+        async with self._manager_lock:
+            await self._evict_idle_locked()
+            existing = self._sessions.get(session_id)
+            if existing is not None:
+                # 若工作区信任状态或根目录发生变更，重建隔离上下文以保证路由规则立即生效。
+                if (
+                    existing.workspace_root == workspace_root.resolve()
+                    and existing.trusted == trusted
+                ):
+                    existing.last_used = time.monotonic()
+                    return existing
+                self._sessions.pop(session_id, None)
+                try:
+                    await existing.context.close()
+                except Exception:
+                    pass
+
+            browser = await self._ensure_browser()
+            context = await browser.new_context(viewport=viewport)
+            await context.route(
+                "**/*",
+                self._build_route_handler(workspace_root, trusted, allow_external),
+            )
+            page = await context.new_page()
+            sess = BrowserSession(
+                session_id=session_id,
+                workspace_root=workspace_root.resolve(),
+                trusted=trusted,
+                context=context,
+                page=page,
+                viewport=dict(viewport),
+            )
+
+            def _on_console(msg: Any) -> None:
+                try:
+                    loc = msg.location or {}
+                    loc_str = ""
+                    if isinstance(loc, dict) and loc.get("url"):
+                        loc_str = f"{loc.get('url')}:{loc.get('lineNumber', 0)}"
+                    sess.console_logs.append(
+                        BrowserConsoleEntry(
+                            level=str(getattr(msg, "type", "log") or "log").lower(),
+                            text=str(getattr(msg, "text", "") or ""),
+                            location=loc_str,
+                            timestamp_ms=int(time.time() * 1000),
+                        )
+                    )
+                except Exception:
+                    pass
+
+            def _on_pageerror(err: Any) -> None:
+                try:
+                    sess.page_errors.append(
+                        BrowserConsoleEntry(
+                            level="pageerror",
+                            text=str(err),
+                            timestamp_ms=int(time.time() * 1000),
+                        )
+                    )
+                except Exception:
+                    pass
+
+            page.on("console", _on_console)
+            page.on("pageerror", _on_pageerror)
+            self._sessions[session_id] = sess
+            return sess
+
+    async def _require_session(self, session_id: str) -> BrowserSession:
+        async with self._manager_lock:
+            await self._evict_idle_locked()
+            sess = self._sessions.get(session_id)
+            if sess is None:
+                raise RuntimeError("当前会话尚未打开浏览器页面，请先调用 browser_open")
+            sess.last_used = time.monotonic()
+            return sess
+
+    @staticmethod
+    def _error_summary(sess: BrowserSession) -> tuple[int, int, list[dict[str, Any]]]:
+        console_errors = [item for item in sess.console_logs if item.level == "error"]
+        page_errs = list(sess.page_errors)
+        recent = [item.to_dict() for item in (page_errs[-5:] + console_errors[-5:])[-8:]]
+        return len(console_errors), len(page_errs), recent
+
+    async def open(
+        self,
+        session_id: str,
+        *,
+        target: str,
+        workspace_root: Path,
+        trust_root: Path | None = None,
+        viewport_preset: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+        wait_ms: int = 300,
+        timeout_ms: int = 15000,
+    ) -> dict[str, Any]:
+        """在会话隔离的无头浏览器中打开工作区文件或本地 URL。"""
+        ws_resolved = Path(workspace_root).expanduser().resolve()
+        trust_resolved = Path(trust_root or ws_resolved).expanduser().resolve()
+        trusted = is_repo_exec_config_trusted(trust_resolved)
+        allow_external = bool(getattr(settings, "browser_allow_external_urls", False))
+
+        resolved_url, target_kind = resolve_browser_target(
+            target,
+            workspace_root=ws_resolved,
+            trusted=trusted,
+            allow_external=allow_external,
+        )
+        vp = _resolve_viewport(viewport_preset, width, height)
+        sess = await self._get_or_create_session(
+            session_id,
+            workspace_root=ws_resolved,
+            trusted=trusted,
+            viewport=vp,
+        )
+        async with sess.lock:
+            sess.console_logs.clear()
+            sess.page_errors.clear()
+            if sess.viewport != vp:
+                await sess.page.set_viewport_size(vp)
+                sess.viewport = dict(vp)
+            await sess.page.goto(
+                resolved_url,
+                wait_until="domcontentloaded",
+                timeout=max(1000, min(int(timeout_ms), 60000)),
+            )
+            if wait_ms > 0:
+                await sess.page.wait_for_timeout(min(int(wait_ms), 10000))
+            sess.current_url = str(sess.page.url or resolved_url)
+            sess.last_used = time.monotonic()
+            title = await sess.page.title()
+            c_err_cnt, p_err_cnt, recent = self._error_summary(sess)
+            return {
+                "ok": True,
+                "url": sess.current_url,
+                "target_kind": target_kind,
+                "title": title,
+                "viewport": dict(sess.viewport),
+                "browser_channel": self._browser_channel or "chromium",
+                "console_count": len(sess.console_logs),
+                "console_error_count": c_err_cnt,
+                "page_error_count": p_err_cnt,
+                "error_count": c_err_cnt + p_err_cnt,
+                "recent_errors": recent,
+            }
+
+    async def screenshot(
+        self,
+        session_id: str,
+        *,
+        full_page: bool = False,
+        region: dict[str, Any] | None = None,
+        wait_ms: int = 0,
+    ) -> tuple[bytes, dict[str, Any]]:
+        """截取当前无头页面图像并返回 PNG 字节与状态摘要。"""
+        sess = await self._require_session(session_id)
+        async with sess.lock:
+            if wait_ms > 0:
+                await sess.page.wait_for_timeout(min(int(wait_ms), 10000))
+            kwargs: dict[str, Any] = {"type": "png", "full_page": bool(full_page)}
+            norm_region: dict[str, float] | None = None
+            if isinstance(region, dict):
+                rx = max(0.0, float(region.get("x", 0)))
+                ry = max(0.0, float(region.get("y", 0)))
+                rw = max(1.0, float(region.get("width", 200)))
+                rh = max(1.0, float(region.get("height", 200)))
+                norm_region = {"x": rx, "y": ry, "width": rw, "height": rh}
+                kwargs["clip"] = norm_region
+                kwargs["full_page"] = False
+            png_bytes = await sess.page.screenshot(**kwargs)
+            sess.last_used = time.monotonic()
+            c_err_cnt, p_err_cnt, recent = self._error_summary(sess)
+            meta = {
+                "ok": True,
+                "url": str(sess.page.url or sess.current_url),
+                "viewport": dict(sess.viewport),
+                "full_page": bool(kwargs["full_page"]),
+                "region": norm_region,
+                "console_error_count": c_err_cnt,
+                "page_error_count": p_err_cnt,
+                "error_count": c_err_cnt + p_err_cnt,
+                "recent_errors": recent,
+            }
+            return png_bytes, meta
+
+    async def console(
+        self,
+        session_id: str,
+        *,
+        only_errors: bool = False,
+        limit: int = 50,
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        """读取当前页面积累的控制台日志与未捕获脚本异常。"""
+        sess = await self._require_session(session_id)
+        async with sess.lock:
+            bound = max(1, min(int(limit), 200))
+            logs = list(sess.console_logs)
+            if only_errors:
+                logs = [item for item in logs if item.level in {"error", "warning", "assert"}]
+            page_errs = list(sess.page_errors)
+            c_err_cnt, p_err_cnt, _ = self._error_summary(sess)
+            result = {
+                "ok": True,
+                "url": str(sess.page.url or sess.current_url),
+                "console_logs": [item.to_dict() for item in logs[-bound:]],
+                "page_errors": [item.to_dict() for item in page_errs[-bound:]],
+                "console_count": len(sess.console_logs),
+                "console_error_count": c_err_cnt,
+                "page_error_count": p_err_cnt,
+                "error_count": c_err_cnt + p_err_cnt,
+            }
+            if clear:
+                sess.console_logs.clear()
+                sess.page_errors.clear()
+            sess.last_used = time.monotonic()
+            return result
+
+    async def eval_js(
+        self,
+        session_id: str,
+        *,
+        script: str,
+        timeout_ms: int = 10000,
+    ) -> dict[str, Any]:
+        """在页面上下文执行 JS 探针或检查脚本并安全序列化返回值。"""
+        code = str(script or "").strip()
+        if not code:
+            raise ValueError("script is required")
+        sess = await self._require_session(session_id)
+        async with sess.lock:
+            timeout_s = max(0.5, min(float(timeout_ms) / 1000.0, 30.0))
+            value = await asyncio.wait_for(sess.page.evaluate(code), timeout=timeout_s)
+            sess.last_used = time.monotonic()
+            try:
+                encoded = json.dumps(value, ensure_ascii=False, default=str)
+            except (TypeError, ValueError):
+                encoded = json.dumps(str(value), ensure_ascii=False)
+            truncated = len(encoded) > _MAX_EVAL_RESULT_CHARS
+            if truncated:
+                result_out: Any = encoded[:_MAX_EVAL_RESULT_CHARS]
+            else:
+                result_out = value
+            c_err_cnt, p_err_cnt, recent = self._error_summary(sess)
+            return {
+                "ok": True,
+                "url": str(sess.page.url or sess.current_url),
+                "result": result_out,
+                "truncated": truncated,
+                "console_error_count": c_err_cnt,
+                "page_error_count": p_err_cnt,
+                "error_count": c_err_cnt + p_err_cnt,
+                "recent_errors": recent,
+            }
+
+    async def interact(
+        self,
+        session_id: str,
+        *,
+        action: str,
+        selector: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        to_x: float | None = None,
+        to_y: float | None = None,
+        text: str | None = None,
+        key: str | None = None,
+        wait_ms: int = 200,
+        steps: int = 12,
+    ) -> dict[str, Any]:
+        """在当前页面执行真实交互动作（click/drag/fill/press/hover/select/wait）。"""
+        act = str(action or "").strip().lower()
+        if not act:
+            raise ValueError("action is required")
+        sess = await self._require_session(session_id)
+        async with sess.lock:
+            page = sess.page
+            if act == "click":
+                if selector:
+                    await page.locator(selector).first.click(timeout=10000)
+                elif x is not None and y is not None:
+                    await page.mouse.click(float(x), float(y))
+                else:
+                    raise ValueError("click requires selector or (x, y)")
+            elif act == "hover":
+                if selector:
+                    await page.locator(selector).first.hover(timeout=10000)
+                elif x is not None and y is not None:
+                    await page.mouse.move(float(x), float(y))
+                else:
+                    raise ValueError("hover requires selector or (x, y)")
+            elif act == "drag":
+                if to_x is None or to_y is None:
+                    raise ValueError("drag requires to_x and to_y")
+                start_x, start_y = x, y
+                if (start_x is None or start_y is None) and selector:
+                    box = await page.locator(selector).first.bounding_box(timeout=10000)
+                    if not box:
+                        raise ValueError(f"cannot locate bounding box for selector: {selector}")
+                    start_x = float(box["x"] + box["width"] / 2.0)
+                    start_y = float(box["y"] + box["height"] / 2.0)
+                if start_x is None or start_y is None:
+                    raise ValueError("drag requires (x, y) or selector")
+                await page.mouse.move(float(start_x), float(start_y))
+                await page.mouse.down()
+                await page.mouse.move(float(to_x), float(to_y), steps=max(2, min(int(steps), 60)))
+                await page.mouse.up()
+            elif act == "fill":
+                if not selector:
+                    raise ValueError("fill requires selector")
+                await page.locator(selector).first.fill(str(text or ""), timeout=10000)
+            elif act == "select":
+                if not selector:
+                    raise ValueError("select requires selector")
+                await page.locator(selector).first.select_option(str(text or ""), timeout=10000)
+            elif act == "press":
+                if not key:
+                    raise ValueError("press requires key")
+                if selector:
+                    await page.locator(selector).first.press(str(key), timeout=10000)
+                else:
+                    await page.keyboard.press(str(key))
+            elif act == "wait":
+                pass
+            else:
+                raise ValueError(f"unsupported interact action: {act}")
+
+            if wait_ms > 0:
+                await page.wait_for_timeout(min(int(wait_ms), 15000))
+            sess.current_url = str(page.url or sess.current_url)
+            sess.last_used = time.monotonic()
+            c_err_cnt, p_err_cnt, recent = self._error_summary(sess)
+            return {
+                "ok": True,
+                "action": act,
+                "url": sess.current_url,
+                "console_error_count": c_err_cnt,
+                "page_error_count": p_err_cnt,
+                "error_count": c_err_cnt + p_err_cnt,
+                "recent_errors": recent,
+            }
+
+    async def resize(
+        self,
+        session_id: str,
+        *,
+        preset: str | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> dict[str, Any]:
+        """调整当前浏览器页面视口尺寸（支持 desktop/mobile 预设或自定义宽高）。"""
+        sess = await self._require_session(session_id)
+        vp = _resolve_viewport(preset, width, height)
+        async with sess.lock:
+            await sess.page.set_viewport_size(vp)
+            sess.viewport = dict(vp)
+            sess.last_used = time.monotonic()
+            return {
+                "ok": True,
+                "url": str(sess.page.url or sess.current_url),
+                "viewport": dict(sess.viewport),
+            }
+
+    async def close_session(self, session_id: str) -> dict[str, Any]:
+        """关闭指定会话的无头浏览器上下文与页面。"""
+        async with self._manager_lock:
+            sess = self._sessions.pop(session_id, None)
+        if sess is not None:
+            try:
+                await sess.context.close()
+            except Exception:
+                pass
+            return {"ok": True, "closed": True}
+        return {"ok": True, "closed": False}
+
+    async def shutdown_all(self) -> None:
+        """关闭所有会话并退出后台 Playwright 浏览器进程。"""
+        async with self._manager_lock:
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
+        for sess in sessions:
+            try:
+                await sess.context.close()
+            except Exception:
+                pass
+        await self._close_browser_process()
+
+
+_BROWSER_MANAGER: BrowserSessionManager | None = None
+
+
+def get_browser_manager() -> BrowserSessionManager:
+    """获取进程级共享无头浏览器管理器单例。"""
+    global _BROWSER_MANAGER
+    if _BROWSER_MANAGER is None:
+        _BROWSER_MANAGER = BrowserSessionManager()
+    return _BROWSER_MANAGER
+
+
+async def reset_browser_manager() -> None:
+    """关闭并重置全局浏览器管理器（供测试清理或应用退出调用）。"""
+    global _BROWSER_MANAGER
+    if _BROWSER_MANAGER is not None:
+        await _BROWSER_MANAGER.shutdown_all()
+        _BROWSER_MANAGER = None

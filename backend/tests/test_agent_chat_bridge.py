@@ -366,3 +366,85 @@ async def test_stream_chat_events_does_not_persist_discarded_attempt_steps(
     assert any(step.get("text") == "GOOD_THINKING" for step in persisted_steps)
     done_payload = [p for n, p in events if n == "done"][0]
     assert done_payload["content"] == "重试后的完整回答"
+
+
+@pytest.mark.asyncio
+async def test_stream_chat_events_preserves_answer_on_internal_followup_soft_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """内部续轮（如 soft_verify_gate）再调工具时，上一轮已生成的主回答必须归档保留，不得清空丢失。"""
+    captured_saved: dict[str, Any] = {}
+
+    class _DummySession:
+        async def __aenter__(self) -> _DummySession:
+            return self
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    async def _fake_save_assistant(*_args: Any, **kwargs: Any) -> Any:
+        captured_saved["content"] = kwargs.get("content")
+        captured_saved["steps"] = kwargs.get("steps")
+
+        class _Msg:
+            id = uuid.uuid4()
+
+        return _Msg()
+
+    monkeypatch.setattr("app.agent.bridge.chat_adapter._save_assistant_db", _fake_save_assistant)
+    monkeypatch.setattr("app.agent.bridge.chat_adapter.SessionLocal", lambda: _DummySession())
+
+    class _SoftGateOnceExtension(Extension):
+        name = "soft_gate_once"
+
+        def setup(self, api: ExtensionAPI) -> None:
+            async def _on_turn_end(_msgs: list[AgentMessage], ctx: ExtensionContext) -> None:
+                if not ctx.state.get("emitted") and ctx.queue_follow_up is not None:
+                    ctx.state["emitted"] = True
+                    ctx.queue_follow_up(
+                        AgentMessage.reminder("请补跑交付前验证", source="soft_verify_gate")
+                    )
+
+            api.on("turn_end", _on_turn_end)
+
+    async def _echo_exec(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "tests": []})
+
+    registry = ToolRegistry(
+        [ToolDefinition("find_affected_tests", "find", {"type": "object"}, _echo_exec, read_only=True)]
+    )
+    provider = _MockBridgeProvider(
+        [
+            AgentMessage.assistant(text="第一轮已经写好的完整主回答。"),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id="t1", name="find_affected_tests", arguments={"paths": ["index.html"]})
+                ]
+            ),
+            AgentMessage.assistant(text="补充验证已完成。"),
+        ]
+    )
+    conv_id = uuid.uuid4()
+    prepared = _dummy_prepared(tmp_path, conv_id)
+    runtime = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=provider,
+        session_store=JsonlSessionStore(tmp_path / "sess_softgate.jsonl", session_id=str(conv_id)),
+        registry=registry,
+        extensions=[_SoftGateOnceExtension()],
+        conversation_id=str(conv_id),
+    )
+
+    events = [
+        item async for item in stream_chat_events(prepared, runtime=runtime, provider=provider)
+    ]
+    promote_texts = [p.get("text") for n, p in events if n == "part" and p.get("kind") == "promote_text"]
+    assert "第一轮已经写好的完整主回答。" in promote_texts
+
+    saved_steps = captured_saved["steps"]
+    assert any(
+        s.get("tool") == "text" and s.get("text") == "第一轮已经写好的完整主回答。"
+        for s in saved_steps
+    )
+    done_payload = [p for n, p in events if n == "done"][0]
+    assert done_payload["content"] == "补充验证已完成。"

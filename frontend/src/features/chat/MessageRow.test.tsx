@@ -401,4 +401,35 @@ describe("MessageRow 多模态图片展示", () => {
     expect(getDiffSpy).toHaveBeenCalledTimes(2);
     expect(onRestoreCheckpoint).toHaveBeenCalledWith("cp-turn-review-1");
   });
+
+  it("改动文件包含 HTML 页面时展示一键「预览」按钮并回调 onPreviewFile", async () => {
+    const user = userEvent.setup();
+    const onOpenFile = vi.fn();
+    const onPreviewFile = vi.fn();
+
+    render(
+      <MessageRow
+        onCitation={vi.fn()}
+        onOpenFile={onOpenFile}
+        onPreviewFile={onPreviewFile}
+        onOpenRun={vi.fn()}
+        message={{
+          id: "msg-html-preview-1",
+          role: "assistant",
+          content: "已生成 hello.html。",
+          changedFiles: [
+            { path: "hello.html", status: "A", additions: 86, deletions: 0 },
+            { path: "app.py", status: "M", additions: 3, deletions: 1 },
+          ],
+        }}
+      />,
+    );
+
+    const previewBtns = screen.getAllByTestId("turn-change-preview-btn");
+    expect(previewBtns).toHaveLength(1);
+
+    await user.click(previewBtns[0]);
+    expect(onPreviewFile).toHaveBeenCalledWith("hello.html");
+    expect(onOpenFile).not.toHaveBeenCalled();
+  });
 });

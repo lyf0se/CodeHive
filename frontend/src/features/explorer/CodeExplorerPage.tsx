@@ -7,12 +7,15 @@ import {
   ChevronRight,
   Command,
   Copy,
+  ExternalLink,
   FolderOpen,
   Image as ImageIcon,
   MessageSquare,
+  Monitor,
   RefreshCw,
   Save,
   Send,
+  Smartphone,
   Terminal,
   Trash2,
   X,
@@ -28,7 +31,7 @@ import { Markdown } from "@/components/ui/Markdown";
 import { PaneHeader, PaneHeaderButton } from "@/components/ui/PaneHeader";
 import { PageLoading } from "@/components/ui/Spinner";
 import { useI18n } from "@/i18n";
-import { api, workspaceFileRawUrl } from "@/lib/api";
+import { api, workspaceFilePreviewUrl, workspaceFileRawUrl } from "@/lib/api";
 import { cn, formatBytes, languageForPath, languageLabel, shiftShortcut, shortcut } from "@/lib/utils";
 import { useChatDraftStore } from "@/store/chatDraft";
 import { commentsFor, useDiffComments, type DiffComment } from "@/store/diffComments";
@@ -39,6 +42,7 @@ const EMPTY_TABS: string[] = [];
 
 const SVG_EXT_RE = /\.svg$/i;
 const RASTER_IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|ico|bmp|avif)$/i;
+const HTML_EXT_RE = /\.(?:html|htm)$/i;
 const IMAGE_ZOOM_OPTIONS: Array<{ value: "fit" | number; labelKey?: string; label?: string }> = [
   { value: "fit", labelKey: "ex.imageFit" },
   { value: 50, label: "50%" },
@@ -78,6 +82,7 @@ export default function CodeExplorerPage() {
   const isSvg = SVG_EXT_RE.test(path);
   const isRasterImage = RASTER_IMAGE_EXT_RE.test(path);
   const isImage = isSvg || isRasterImage;
+  const isHtml = HTML_EXT_RE.test(path);
   const isContextDoc = [
     "AGENT.md",
     ".codehive/AGENT.md",
@@ -85,12 +90,18 @@ export default function CodeExplorerPage() {
   ].includes(path);
   const docMode = isDoc && params.get("view") !== "source";
   const imagePreviewMode = isSvg ? params.get("view") !== "source" : isRasterImage;
+  const htmlPreviewMode = isHtml && params.get("view") === "preview";
   const setDocMode = (mode: "doc" | "source") => {
     const next = new URLSearchParams(params);
     next.set("view", mode);
     setParams(next);
   };
   const setImageViewMode = (mode: "preview" | "source") => {
+    const next = new URLSearchParams(params);
+    next.set("view", mode);
+    setParams(next);
+  };
+  const setHtmlViewMode = (mode: "preview" | "source") => {
     const next = new URLSearchParams(params);
     next.set("view", mode);
     setParams(next);
@@ -120,11 +131,15 @@ export default function CodeExplorerPage() {
   const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
   const [imageLoadError, setImageLoadError] = useState(false);
   const [svgBlobUrl, setSvgBlobUrl] = useState<string | null>(null);
+  const [htmlViewport, setHtmlViewport] = useState<"desktop" | "mobile">("desktop");
+  const [htmlRev, setHtmlRev] = useState(0);
 
   useEffect(() => {
     setDraft(null);
     setImageSize(null);
     setImageLoadError(false);
+    setHtmlViewport("desktop");
+    setHtmlRev(0);
   }, [path, diffMode]);
 
   useEffect(() => {
@@ -188,6 +203,11 @@ export default function CodeExplorerPage() {
     return workspaceFileRawUrl(workspaceId, path, imageRev);
   }, [workspaceId, path, isImage, isSvg, svgBlobUrl, imageRev]);
 
+  const previewHtmlUrl = useMemo(() => {
+    if (!workspaceId || !path || !isHtml) return "";
+    return workspaceFilePreviewUrl(workspaceId, path, htmlRev);
+  }, [workspaceId, path, isHtml, htmlRev]);
+
   const gitChanges = useMemo(
     () => (git.data?.available ? git.data.changes : []),
     [git.data],
@@ -206,6 +226,7 @@ export default function CodeExplorerPage() {
       void queryClient.invalidateQueries({ queryKey: ["git", workspaceId] });
       void queryClient.invalidateQueries({ queryKey: ["git-diff", workspaceId] });
       setDraft(null);
+      setHtmlRev((value) => value + 1);
       toast.success(t("ex.saved"));
     },
     onError: (error: Error) =>
@@ -440,7 +461,7 @@ export default function CodeExplorerPage() {
                 <Copy className="h-3.5 w-3.5" />
               </Button>
             </>
-          ) : file.data || isRasterImage ? (
+          ) : file.data || isRasterImage || htmlPreviewMode ? (
             <>
               <span className="text-micro text-slate-500">
                 {isImage
@@ -509,6 +530,94 @@ export default function CodeExplorerPage() {
                     {t("docs.source")}
                   </button>
                 </div>
+              ) : null}
+              {isHtml ? (
+                <div className="flex items-center rounded-md bg-[var(--surface-sunken)] p-0.5 text-micro">
+                  <button
+                    type="button"
+                    data-testid="html-mode-preview"
+                    aria-pressed={htmlPreviewMode}
+                    onClick={() => setHtmlViewMode("preview")}
+                    className={cn(
+                      "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
+                      htmlPreviewMode
+                        ? "bg-[var(--surface-active)] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {t("ex.htmlPreview")}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="html-mode-source"
+                    aria-pressed={!htmlPreviewMode}
+                    onClick={() => setHtmlViewMode("source")}
+                    className={cn(
+                      "cursor-pointer rounded px-2 py-0.5 transition-colors duration-150",
+                      !htmlPreviewMode
+                        ? "bg-[var(--surface-active)] text-slate-100"
+                        : "text-slate-500 hover:text-slate-300",
+                    )}
+                  >
+                    {t("docs.source")}
+                  </button>
+                </div>
+              ) : null}
+              {htmlPreviewMode ? (
+                <>
+                  <div className="hidden items-center rounded-md bg-[var(--surface-sunken)] p-0.5 text-micro sm:flex">
+                    <button
+                      type="button"
+                      data-testid="html-viewport-desktop"
+                      aria-pressed={htmlViewport === "desktop"}
+                      onClick={() => setHtmlViewport("desktop")}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 transition-colors duration-150",
+                        htmlViewport === "desktop"
+                          ? "bg-[var(--surface-active)] text-slate-100"
+                          : "text-slate-500 hover:text-slate-300",
+                      )}
+                    >
+                      <Monitor className="h-3 w-3" />
+                      <span>{t("ex.htmlDesktop")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="html-viewport-mobile"
+                      aria-pressed={htmlViewport === "mobile"}
+                      onClick={() => setHtmlViewport("mobile")}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 transition-colors duration-150",
+                        htmlViewport === "mobile"
+                          ? "bg-[var(--surface-active)] text-slate-100"
+                          : "text-slate-500 hover:text-slate-300",
+                      )}
+                    >
+                      <Smartphone className="h-3 w-3" />
+                      <span>{t("ex.htmlMobile")}</span>
+                    </button>
+                  </div>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    title={t("ex.imageRefresh")}
+                    onClick={() => setHtmlRev((value) => value + 1)}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  </Button>
+                  {previewHtmlUrl ? (
+                    <a
+                      href={previewHtmlUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title={t("ex.htmlOpenNewTab")}
+                      aria-label={t("ex.htmlOpenNewTab")}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-[var(--surface-hover)] hover:text-slate-100"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  ) : null}
+                </>
               ) : null}
               {isImage && imagePreviewMode ? (
                 <>
@@ -944,6 +1053,25 @@ export default function CodeExplorerPage() {
               />
             </div>
           )
+        ) : htmlPreviewMode ? (
+          <div
+            data-testid="html-preview-canvas"
+            className="flex h-full w-full items-center justify-center overflow-auto bg-[var(--surface-sunken)] p-3"
+          >
+            <iframe
+              key={`${path}-${htmlRev}`}
+              data-testid="html-preview-iframe"
+              title={path}
+              src={previewHtmlUrl}
+              sandbox="allow-scripts allow-forms allow-pointer-lock allow-modals allow-popups"
+              className={cn(
+                "bg-white transition-all duration-150",
+                htmlViewport === "mobile"
+                  ? "h-full w-[390px] max-w-full rounded-xl border border-line-strong shadow-[var(--shadow-panel)]"
+                  : "h-full w-full rounded-md border border-line",
+              )}
+            />
+          </div>
         ) : file.isLoading ? (
           <PageLoading label={t("ex.loadingSource")} />
         ) : file.isError ? (

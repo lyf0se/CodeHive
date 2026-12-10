@@ -50,7 +50,15 @@ _READ_ONLY_BUILTIN_TOOLS = frozenset(
         "ask_user",
         "run_subagent",
         "list_skills",
+        "read_skill",
         "web_fetch",
+        "browser_open",
+        "browser_screenshot",
+        "browser_console",
+        "browser_eval",
+        "browser_interact",
+        "browser_resize",
+        "browser_close",
     }
 )
 

@@ -9,7 +9,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -43,26 +47,106 @@ logger = logging.getLogger(__name__)
 _READ_LOCK = threading.RLock()
 # key: (session_id, normalized_rel_path) -> mtime_ns
 _SESSION_READ_RECORDS: dict[tuple[str, str], int] = {}
+# 记录当前进程曾写入过的磁盘读快照文件，便于 clear_read_records 同步清理（测试隔离）。
+_SESSION_RECORD_FILES: dict[str, set[Path]] = {}
 _MTIME_TOLERANCE_NS = 100_000_000  # 100ms 容差，兼容文件系统精度抖动
+_SAFE_SESSION_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def _norm_rel(path: str) -> str:
     return str(path or "").replace("\\", "/").lstrip("./")
 
 
-def record_file_read(session_id: str, path: str, *, mtime_ns: int) -> None:
-    """记录指定会话最近一次读取文件的修改时间戳。"""
-    key = (str(session_id or "default"), _norm_rel(path))
+def _read_records_file(workspace_root: Path | str, session_id: str) -> Path:
+    """计算会话读前锁快照文件路径（存放于工作区 `.codehive/cache/read_records/`）。"""
+    sid = str(session_id or "default")
+    cleaned = _SAFE_SESSION_RE.sub("_", sid).strip("_") or "default"
+    if len(cleaned) > 48 or cleaned != sid:
+        digest = hashlib.blake2b(sid.encode("utf-8"), digest_size=6).hexdigest()
+        file_stem = f"{cleaned[:40]}-{digest}"
+    else:
+        file_stem = cleaned
+    root = Path(workspace_root).expanduser().resolve()
+    return root / ".codehive" / "cache" / "read_records" / f"{file_stem}.json"
+
+
+def _load_session_read_records(session_id: str, workspace_root: Path | str | None) -> None:
+    """若磁盘存在对应会话读快照，将其懒加载回填进内存表。"""
+    if workspace_root is None:
+        return
+    sid = str(session_id or "default")
+    snap_path = _read_records_file(workspace_root, sid)
+    try:
+        if not snap_path.is_file():
+            return
+        raw = json.loads(snap_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return
+    if not isinstance(raw, dict):
+        return
+    with _READ_LOCK:
+        for rel_path, mtime_val in raw.items():
+            if isinstance(rel_path, str) and isinstance(mtime_val, int) and not isinstance(mtime_val, bool):
+                key = (sid, _norm_rel(rel_path))
+                _SESSION_READ_RECORDS.setdefault(key, mtime_val)
+        _SESSION_RECORD_FILES.setdefault(sid, set()).add(snap_path)
+
+
+def _persist_session_read_records(session_id: str, workspace_root: Path | str | None) -> None:
+    """将会话当前的读/写 mtime 快照原子写入磁盘，支撑跨轮/重启后保留读前锁状态。"""
+    if workspace_root is None:
+        return
+    sid = str(session_id or "default")
+    snap_path = _read_records_file(workspace_root, sid)
+    with _READ_LOCK:
+        payload = {
+            rel: mtime
+            for (rec_sid, rel), mtime in _SESSION_READ_RECORDS.items()
+            if rec_sid == sid
+        }
+        _SESSION_RECORD_FILES.setdefault(sid, set()).add(snap_path)
+    try:
+        snap_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = snap_path.with_name(f".{snap_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp_path, snap_path)
+    except OSError:
+        logger.debug("persist read_records snapshot skipped", exc_info=True)
+
+
+def record_file_read(
+    session_id: str,
+    path: str,
+    *,
+    mtime_ns: int,
+    workspace_root: Path | str | None = None,
+) -> None:
+    """记录指定会话最近一次读取文件的修改时间戳，并按需持久化快照。"""
+    sid = str(session_id or "default")
+    key = (sid, _norm_rel(path))
     with _READ_LOCK:
         _SESSION_READ_RECORDS[key] = int(mtime_ns)
+    if workspace_root is not None:
+        _persist_session_read_records(sid, workspace_root)
 
 
-def check_file_read(session_id: str, path: str, *, current_mtime_ns: int) -> tuple[bool, str]:
-    """校验文件是否已在当前会话读取且未被外部修改。"""
+def check_file_read(
+    session_id: str,
+    path: str,
+    *,
+    current_mtime_ns: int,
+    workspace_root: Path | str | None = None,
+) -> tuple[bool, str]:
+    """校验文件是否已在当前会话读取且未被外部修改（内存未命中时可从磁盘快照恢复）。"""
+    sid = str(session_id or "default")
     norm = _norm_rel(path)
-    key = (str(session_id or "default"), norm)
+    key = (sid, norm)
     with _READ_LOCK:
         recorded = _SESSION_READ_RECORDS.get(key)
+    if recorded is None and workspace_root is not None:
+        _load_session_read_records(sid, workspace_root)
+        with _READ_LOCK:
+            recorded = _SESSION_READ_RECORDS.get(key)
     if recorded is None:
         return False, f"Stale or unread file: {norm}. Call read_file before editing."
     if abs(int(current_mtime_ns) - recorded) > _MTIME_TOLERANCE_NS:
@@ -73,14 +157,31 @@ def check_file_read(session_id: str, path: str, *, current_mtime_ns: int) -> tup
     return True, ""
 
 
-def clear_read_records(session_id: str | None = None) -> None:
+def clear_read_records(
+    session_id: str | None = None,
+    *,
+    workspace_root: Path | str | None = None,
+) -> None:
+    """清空指定会话或全局读前锁内存记录及关联磁盘快照。"""
+    files_to_remove: list[Path] = []
     with _READ_LOCK:
         if session_id is None:
             _SESSION_READ_RECORDS.clear()
+            for paths in _SESSION_RECORD_FILES.values():
+                files_to_remove.extend(paths)
+            _SESSION_RECORD_FILES.clear()
         else:
             prefix = str(session_id or "default")
             for k in [key for key in _SESSION_READ_RECORDS if key[0] == prefix]:
                 _SESSION_READ_RECORDS.pop(k, None)
+            files_to_remove.extend(_SESSION_RECORD_FILES.pop(prefix, set()))
+            if workspace_root is not None:
+                files_to_remove.append(_read_records_file(workspace_root, prefix))
+    for fp in files_to_remove:
+        try:
+            fp.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _summarize_args(args: dict[str, Any]) -> str:
@@ -142,6 +243,7 @@ class GuardExtension(Extension):
                                 session_key,
                                 rel,
                                 current_mtime_ns=target.stat().st_mtime_ns,
+                                workspace_root=ctx.workspace_root,
                             )
                             if not ok:
                                 return ToolCallDecision(block=True, reason=err)
@@ -274,7 +376,12 @@ class GuardExtension(Extension):
                 if resolved is not None:
                     target, rel = resolved
                     if target.is_file():
-                        record_file_read(session_key, rel, mtime_ns=target.stat().st_mtime_ns)
+                        record_file_read(
+                            session_key,
+                            rel,
+                            mtime_ns=target.stat().st_mtime_ns,
+                            workspace_root=ctx.workspace_root,
+                        )
                 return None
 
             if call.name in {"write_file", "edit_file", "apply_patch"}:
@@ -286,6 +393,7 @@ class GuardExtension(Extension):
                             session_key,
                             resolved[1],
                             mtime_ns=resolved[0].stat().st_mtime_ns,
+                            workspace_root=ctx.workspace_root,
                         )
                 cp_id = ctx.state.get("turn_checkpoint_id")
                 if cp_id:

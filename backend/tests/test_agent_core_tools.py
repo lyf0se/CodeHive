@@ -92,3 +92,58 @@ def test_spill_or_truncate_output_writes_spill_file(tmp_path: Path) -> None:
     assert parsed["total_chars"] == len(big)
     assert Path(parsed["spill_path"]).is_file()
     assert meta["spill_path"] == parsed["spill_path"]
+
+
+def test_runtime_environment_prompt_and_bash_failure_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """验证系统提示中的运行环境事实块与 bash 失败纠偏提示。"""
+    from app.agent.tools import core_tools
+    from app.core.config import settings
+    from app.services.chat.prepare import _render_runtime_environment
+
+    # 1. 未信任工作区 -> Docker 离线容器提示
+    monkeypatch.setattr("app.core.sandbox_settings.load_saved_sandbox_mode", lambda: None)
+    monkeypatch.setattr(settings, "sandbox_mode", "subprocess")
+    monkeypatch.setattr(settings, "workspace_exec_config", "deny")
+    docker_env = _render_runtime_environment(
+        tmp_path,
+        tmp_path,
+        require_isolation=False,
+        terminal_shell="powershell",
+    )
+    assert "mode: docker" in docker_env
+    assert "shell: sh" in docker_env
+    assert "isolation_reason: untrusted_workspace" in docker_env
+    assert "信任工作区" in docker_env
+
+    # 2. 受信任工作区 -> 宿主机环境提示
+    monkeypatch.setattr(settings, "workspace_exec_config", "allow")
+    monkeypatch.setattr(core_tools, "_is_windows", lambda: True)
+    host_env = _render_runtime_environment(
+        tmp_path,
+        tmp_path,
+        require_isolation=False,
+        terminal_shell="powershell",
+    )
+    assert "mode: host" in host_env
+    assert "shell: powershell" in host_env
+
+    # 3. bash 失败纠偏提示
+    docker_hint = core_tools._build_bash_failure_hint(
+        sandbox_mode="docker",
+        isolation_reason="untrusted_workspace",
+        returncode=127,
+        output_text="sh: 1: ego-browser: not found",
+        container_linux=True,
+    )
+    assert "信任工作区" in docker_hint
+
+    ps_hint = core_tools._build_bash_failure_hint(
+        sandbox_mode="subprocess",
+        isolation_reason=None,
+        returncode=1,
+        output_text="ParserError: unexpected token",
+        container_linux=False,
+    )
+    assert "PowerShell" in ps_hint

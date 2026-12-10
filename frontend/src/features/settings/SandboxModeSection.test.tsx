@@ -185,7 +185,12 @@ describe("Topbar sandbox switcher", () => {
       { wrapper: createWrapper() },
     );
 
-    await user.click(await screen.findByTestId("sandbox-badge"));
+    const badge = await screen.findByTestId("sandbox-badge");
+    await waitFor(() => {
+      expect(badge).toHaveTextContent("未信任 · Docker 隔离");
+    });
+
+    await user.click(badge);
     const warning = await screen.findByTestId("sandbox-untrusted-warning");
     expect(warning).toHaveTextContent("当前工作区未授予执行信任");
     expect(execTrustSpy).toHaveBeenCalledWith(SAMPLE_WORKSPACE.id);
@@ -196,6 +201,9 @@ describe("Topbar sandbox switcher", () => {
     });
     await waitFor(() => {
       expect(screen.queryByTestId("sandbox-untrusted-warning")).toBeNull();
+    });
+    await waitFor(() => {
+      expect(badge).toHaveTextContent("宿主机 (非隔离)");
     });
   });
 });

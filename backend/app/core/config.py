@@ -537,6 +537,11 @@ class Settings(BaseSettings):
     # LSP：常驻语言服务器跨文件语义诊断开关与空闲自动回收超时（秒）
     lsp_enabled: bool = True
     lsp_idle_timeout_s: float = 300.0
+    # 内置无头浏览器验证工具（Playwright + 复用本机 Chrome/Edge）配置
+    browser_enabled: bool = True
+    browser_idle_timeout_s: float = 300.0
+    browser_allow_external_urls: bool = False
+    browser_executable_path: str = ""
     # 请求日志：达到该耗时（毫秒）或状态码 >=400 时用 INFO，其余用 DEBUG。
     request_log_slow_ms: int = 500
     # 可选的 API Token；为空时不做鉴权（local-first 默认）。

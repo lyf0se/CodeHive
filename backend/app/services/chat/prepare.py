@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import shlex
+import sys
 import uuid
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from app.agent.compaction.prompt_guard import scan_untrusted, wrap_untrusted
 from app.core import metrics
 from app.core.config import settings
 from app.core.errors import AppError, NotFoundError
+from app.core.security import is_repo_exec_config_trusted
 from app.kb.insights import render_repo_map
 from app.kb.retrieval import RetrievedChunk, hybrid_search, pack_context
 from app.models.chat import Conversation, Message
@@ -71,6 +73,7 @@ SYSTEM_PROMPT = """你是 CodeHive Coding Agent（软件工程结对智能体）
    - 修改或分析任何现有文件前必须先用 `read_file` 阅读真实源码，严禁盲猜或凭记忆编造路径与行号。
 2. 精准修改：已有文件优先使用 `edit_file` 做局部替换，多文件重构可使用 `apply_patch`，新建或整文件重写使用 `write_file`。
 3. 真实执行与验证：修改后调用 `find_affected_tests`、`run_tests` 或 `bash`（如 pytest、ruff、git status），如实汇报执行结果与报错，严禁伪造通过结论。
+   - 若修改或新建 HTML/前端页面：优先调用内置无头浏览器 `browser_open` → `browser_screenshot`（肉眼自查画面与局部细节）→ `browser_console(only_errors=True)` → `browser_interact` / `browser_resize(preset="mobile")` 实测渲染、交互与窄屏适配，确认零报错后再交付。
 
 事实与引用规范：
 - 只根据实际读到的文件与命令输出下结论；对话历史不能代替当前磁盘代码事实。
@@ -144,7 +147,7 @@ def _skill_display_path(skill: Skill, workspace_root: Path) -> str:
 
 
 def render_skill_index(workspace_root: Path) -> str:
-    """构建技能索引，由模型按需 `read_file` 读取完整 SKILL.md（渐进加载）。"""
+    """构建技能索引，由模型按需调用 `read_skill(name=...)` 读取完整 SKILL.md（渐进加载）。"""
     skills = discover_skills(workspace_root)
     if not skills:
         return ""
@@ -163,6 +166,82 @@ def render_skill_index(workspace_root: Path) -> str:
     lines.append("</available_skills>")
     if len(lines) == 2:
         return ""
+    return "\n".join(lines)
+
+
+def _host_os_label() -> str:
+    if sys.platform.startswith("win") or os.name == "nt":
+        return "Windows"
+    if sys.platform == "darwin":
+        return "macOS"
+    return "Linux"
+
+
+def _render_runtime_environment(
+    root: Path,
+    trust_root: Path,
+    *,
+    require_isolation: bool,
+    terminal_shell: str,
+) -> str:
+    """构造纯内存的真实执行环境事实块，注入系统提示以消除跨平台与沙箱盲猜。"""
+    from app.agent.sandbox.execution import get_execution_service
+
+    trusted = is_repo_exec_config_trusted(trust_root)
+    try:
+        svc = get_execution_service()
+        will_docker = bool(
+            svc.will_use_docker(
+                cwd=root,
+                workspace_root=trust_root,
+                require_isolation=require_isolation,
+            )
+        )
+    except Exception:
+        will_docker = bool(require_isolation or not trusted)
+
+    if will_docker:
+        reason = (
+            "untrusted_workspace"
+            if not trusted
+            else ("require_isolation" if require_isolation else "sandbox_mode_docker")
+        )
+        lines = [
+            "<runtime_environment>",
+            "mode: docker",
+            "os: Linux (Docker sandbox)",
+            "shell: sh",
+            "network: offline/restricted",
+            f"isolation_reason: {reason}",
+        ]
+        if reason == "untrusted_workspace":
+            lines.append(
+                "note: 当前工作区尚未信任，命令被强制运行在离线 Linux 容器中，无法访问宿主机 CLI/浏览器与外部网络。"
+                "若任务需要宿主机工具（如本地浏览器或宿主命令），请直接提示用户在顶部栏或设置中开启「信任工作区」，"
+                "不要在离线容器内徒劳探测或手写渲染仿真器。"
+            )
+        else:
+            lines.append("note: 当前命令运行在受控 Linux 容器（sh）中，勿使用 PowerShell 语法。")
+        lines.append("</runtime_environment>")
+        return "\n".join(lines)
+
+    host_os = _host_os_label()
+    eff_shell = (terminal_shell or "").strip().lower() or (
+        "powershell" if host_os == "Windows" else "sh"
+    )
+    lines = [
+        "<runtime_environment>",
+        "mode: host",
+        f"os: {host_os}",
+        f"shell: {eff_shell}",
+        "network: host",
+    ]
+    if host_os == "Windows" and eff_shell in {"powershell", "pwsh"}:
+        lines.append(
+            "note: 当前为 Windows PowerShell，勿使用 `&&` 或 POSIX 命令（如 `head`/`grep`）；"
+            "复杂多行或含嵌套引号脚本优先使用单引号 here-string `@' ... '@` 或临时脚本文件。"
+        )
+    lines.append("</runtime_environment>")
     return "\n".join(lines)
 
 
@@ -800,7 +879,21 @@ async def prepare_chat(
     context = "\n\n".join(parts)
 
     warnings = scan_untrusted(context)
-    systems: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+    effective_terminal_shell = str(
+        getattr(payload, "terminal_shell", None)
+        or settings.default_terminal_shell
+        or "powershell"
+    )
+    runtime_env = _render_runtime_environment(
+        root,
+        trust_root,
+        require_isolation=bool(getattr(payload, "require_isolation", False)),
+        terminal_shell=effective_terminal_shell,
+    )
+    systems: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": runtime_env},
+    ]
     skill_index = render_skill_index(trust_root)
     if skill_index:
         systems.append(
@@ -808,7 +901,8 @@ async def prepare_chat(
                 "role": "system",
                 "content": (
                     "以下技能可按需使用。需要时先用 `list_skills` 发现全部技能，"
-                    "再用 `read_file` 读取对应 SKILL.md 的完整说明后遵循其流程；"
+                    "再用 `read_skill(name=...)` 读取对应技能的完整 SKILL.md 说明后遵循其流程"
+                    "（勿直接用 `read_file` 读取工作区外的技能路径）；"
                     "不要把索引里的描述当作完整指令。\n\n" + skill_index
                 ),
             }
@@ -922,6 +1016,12 @@ async def prepare_chat(
             "ask_user",
             "run_subagent",
             "list_skills",
+            "read_skill",
+            "browser_open",
+            "browser_screenshot",
+            "browser_console",
+            "browser_resize",
+            "browser_close",
         ]
         if payload.plan_mode
         else (allowed_tool_names(skill.allowed_tools) if skill is not None else [])
@@ -950,11 +1050,7 @@ async def prepare_chat(
         plan_mode=payload.plan_mode,
         workspace_root=str(workspace.root_path),
         require_isolation=bool(getattr(payload, "require_isolation", False)),
-        terminal_shell=str(
-            getattr(payload, "terminal_shell", None)
-            or settings.default_terminal_shell
-            or "powershell"
-        ),
+        terminal_shell=effective_terminal_shell,
         thinking_level=effective_thinking,
         model_profile_id=session_profile_id,
         model_provider=session_provider,

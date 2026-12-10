@@ -200,3 +200,38 @@ def test_observation_masking() -> None:
     # 最近两轮的消息保持不变
     assert messages[4]["content"] == "recent output 1"
     assert messages[6]["content"] == "recent output 2"
+
+
+def test_read_before_edit_guard_persists_across_memory_reset(tmp_path: Path) -> None:
+    """验证读前锁快照在内存表清空后可跨轮恢复，且外部篡改 mtime 后仍严格拦截。"""
+    from app.agent.extensions.builtin import guard_ext
+
+    session = "test-persist-session-001"
+    path = "index.html"
+    guard_ext.clear_read_records(session, workspace_root=tmp_path)
+
+    # 1. 记录读取并落盘快照
+    guard_ext.record_file_read(session, path, mtime_ns=500_000, workspace_root=tmp_path)
+
+    # 2. 模拟进程重启/内存缓存清空后再次校验（同 mtime 放行）
+    guard_ext._SESSION_READ_RECORDS.clear()
+    ok, err = guard_ext.check_file_read(
+        session, path, current_mtime_ns=500_000, workspace_root=tmp_path
+    )
+    assert ok is True
+    assert err == ""
+
+    # 3. 外部大幅修改 mtime 后依然拦截
+    ok_stale, err_stale = guard_ext.check_file_read(
+        session, path, current_mtime_ns=999_000_000, workspace_root=tmp_path
+    )
+    assert ok_stale is False
+    assert "modified externally" in err_stale
+
+    # 4. 清理后彻底失效
+    guard_ext.clear_read_records(session, workspace_root=tmp_path)
+    ok_cleared, err_cleared = guard_ext.check_file_read(
+        session, path, current_mtime_ns=500_000, workspace_root=tmp_path
+    )
+    assert ok_cleared is False
+    assert "Stale or unread file" in err_cleared

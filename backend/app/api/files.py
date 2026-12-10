@@ -72,6 +72,22 @@ async def file_raw_image(
     return FileResponse(file_path, media_type=mime_type, headers=headers)
 
 
+@router.get("/preview/{file_path:path}")
+async def preview_workspace_file(
+    workspace_id: uuid.UUID,
+    file_path: str,
+    db: AsyncSession = Depends(get_db),
+) -> FileResponse:
+    """工作区静态文件安全预览端点（供内置无头浏览器或后续前端实时预览窗格使用）。"""
+    workspace = await workspace_service.get_workspace(db, workspace_id)
+    resolved_path, mime_type = await file_service.resolve_preview_file(workspace, file_path)
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+    }
+    return FileResponse(resolved_path, media_type=mime_type, headers=headers)
+
+
 @router.put("/file", response_model=FileContent)
 async def save_file(
     workspace_id: uuid.UUID,

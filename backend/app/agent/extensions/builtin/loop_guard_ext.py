@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
+from pathlib import PurePosixPath
 from typing import Any
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
@@ -18,10 +20,48 @@ from app.ai.types import AgentMessage, ToolCallBlock, ToolResultBlock
 
 _VERIFY_CMD_RE = re.compile(
     r"(?:^|\s|/|\\)(?:pytest|py\.test|unittest|ruff|mypy|pyright|flake8|tsc|eslint|"
-    r"vitest|jest|cargo\s+test|go\s+test|mvn\s+test|npm\s+(?:run\s+)?test|"
-    r"pnpm\s+(?:run\s+)?test|yarn\s+test)(?:\s|$)",
+    r"vitest|jest|cargo\s+test|go\s+test|mvn\s+test|npm\s+(?:run\s+)?(?:test|lint|typecheck|build|check)|"
+    r"pnpm\s+(?:run\s+)?(?:test|lint|typecheck|build|check)|yarn\s+(?:test|lint|typecheck|build|check)|"
+    r"ego-browser|playwright|node\s+--check|python3?\s+-m\s+(?:py_compile|unittest))(?:\s|$)",
     re.IGNORECASE,
 )
+
+_STATIC_ASSET_EXTS = frozenset(
+    {".html", ".htm", ".css", ".svg", ".md", ".txt", ".json", ".yaml", ".yml"}
+)
+_STATIC_CHECK_RUNNER_RE = re.compile(
+    r"(?:^|\s|/|\\)(?:python3?|node|deno|bun|ego-browser|playwright)(?:\s|$)",
+    re.IGNORECASE,
+)
+_BROWSER_VERIFY_TOOLS = frozenset(
+    {
+        "browser_open",
+        "browser_screenshot",
+        "browser_console",
+        "browser_eval",
+        "browser_interact",
+    }
+)
+
+
+def _is_internal_scratch_path(path: str) -> bool:
+    """判断路径是否位于工作区内置临时/元数据目录 `.codehive/` 下。"""
+    norm = str(path or "").strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    return norm == ".codehive" or norm.startswith(".codehive/")
+
+
+def _is_static_asset_verification(command_str: str, dirty_files: Sequence[str]) -> bool:
+    """当脏文件全为静态资源且成功运行了脚本/浏览器校验器时，认定已完成验证。"""
+    if not dirty_files or not command_str.strip():
+        return False
+    for raw_path in dirty_files:
+        suffix = PurePosixPath(str(raw_path).replace("\\", "/")).suffix.lower()
+        if suffix not in _STATIC_ASSET_EXTS:
+            return False
+    return bool(_STATIC_CHECK_RUNNER_RE.search(command_str))
 
 
 def _command_to_str(raw: Any) -> str:
@@ -69,13 +109,35 @@ class LoopGuardExtension(Extension):
             target = _extract_target(call)
 
             if call.name in {"write_file", "edit_file", "apply_patch"} and not result.is_error:
-                tracker.record_edit(target or call.name)
+                if not _is_internal_scratch_path(target):
+                    tracker.record_edit(target or call.name)
+                tracker.clear_tool_error(call.name, target)
+                return None
+
+            if call.name in _BROWSER_VERIFY_TOOLS and not result.is_error:
+                try:
+                    parsed_browser = json.loads(result.content)
+                except (ValueError, TypeError):
+                    parsed_browser = None
+                if isinstance(parsed_browser, dict):
+                    err_cnt = int(parsed_browser.get("error_count") or 0) + int(
+                        parsed_browser.get("page_error_count") or 0
+                    )
+                    if err_cnt == 0:
+                        tracker.record_verification(call.name, target, ok=True)
                 tracker.clear_tool_error(call.name, target)
                 return None
 
             if call.name in {"bash", "run_command", "pwsh", "run_tests"}:
                 cmd_str = _command_to_str(call.arguments.get("command") or call.name)
-                if call.name == "run_tests" or _is_verification_command(cmd_str):
+                if (
+                    call.name == "run_tests"
+                    or _is_verification_command(cmd_str)
+                    or (
+                        not result.is_error
+                        and _is_static_asset_verification(cmd_str, tracker.dirty_files)
+                    )
+                ):
                     v_stdout = result.content
                     v_stderr = ""
                     try:

@@ -478,3 +478,77 @@ def test_user_skill_dir_link_allowed_while_project_dir_link_blocked(
     skill_reg._SKILL_ROOTS_CACHE.clear()
     found_after = {skill.name: skill for skill in discover_skills(ws_root)}
     assert "ego-browser" not in found_after
+
+
+@pytest.mark.asyncio
+async def test_read_skill_and_list_skills_filter(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """验证 list_skills 过滤与截断，以及 read_skill 安全读取用户级技能与附属文件。"""
+    import json
+    from app.agent.extensions.api import ExtensionContext
+    from app.agent.extensions.builtin.mcp_skills_ext import MCPSkillsExtension
+    from app.agent.extensions.runner import ExtensionRunner
+    from app.agent.tools.base import ToolRegistry
+    from app.skills import registry as skill_reg
+
+    fake_home = tmp_path / "fake_home"
+    ego_dir = fake_home / ".codehive" / "skills" / "ego-browser"
+    (ego_dir / "refs").mkdir(parents=True)
+    long_desc = "浏览器自动化技能 " * 30
+    (ego_dir / "SKILL.md").write_text(
+        f"---\nname: ego-browser\ndescription: {long_desc}\n---\n\n打开页面并截图验证。\n",
+        encoding="utf-8",
+    )
+    (ego_dir / "refs" / "guide.md").write_text("Step 1: open page", encoding="utf-8")
+    (fake_home / "secret.txt").write_text("TOP_SECRET", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    skill_reg._SKILL_ROOTS_CACHE.clear()
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    reg = ToolRegistry()
+    ExtensionRunner(reg, [MCPSkillsExtension()])
+    ctx = ExtensionContext(workspace_root=ws, conversation_id="conv-read-skill")
+
+    # 1. list_skills 默认截断过长描述，并支持 query 过滤
+    all_res = await reg.get("list_skills").execute({}, ctx)  # type: ignore[union-attr]
+    all_data = json.loads(all_res.content)
+    assert all_data["ok"] is True
+    ego_entry = next(s for s in all_data["skills"] if s["name"] == "ego-browser")
+    assert len(ego_entry["description"]) <= 160
+    assert ego_entry["description"].endswith("…")
+
+    filtered_res = await reg.get("list_skills").execute({"query": "ego"}, ctx)  # type: ignore[union-attr]
+    filtered_data = json.loads(filtered_res.content)
+    assert [s["name"] for s in filtered_data["skills"]] == ["ego-browser"]
+    assert filtered_data["total_count"] >= 1
+
+    # 2. read_skill 读取用户级技能 SKILL.md
+    read_res = await reg.get("read_skill").execute({"name": "ego-browser"}, ctx)  # type: ignore[union-attr]
+    assert not read_res.is_error
+    read_data = json.loads(read_res.content)
+    assert read_data["source"] == "user"
+    assert "打开页面并截图验证。" in read_data["body"]
+
+    # 3. read_skill 读取技能目录内附属文件
+    ref_res = await reg.get("read_skill").execute(  # type: ignore[union-attr]
+        {"name": "ego-browser", "relative_path": "refs/guide.md"},
+        ctx,
+    )
+    assert not ref_res.is_error
+    assert json.loads(ref_res.content)["content"] == "Step 1: open page"
+
+    # 4. 拒绝路径穿越技能目录
+    esc_res = await reg.get("read_skill").execute(  # type: ignore[union-attr]
+        {"name": "ego-browser", "relative_path": "../../../secret.txt"},
+        ctx,
+    )
+    assert esc_res.is_error
+    assert "escapes" in esc_res.content
+
+    # 5. 未知技能返回可用列表
+    miss_res = await reg.get("read_skill").execute({"name": "no-such-skill"}, ctx)  # type: ignore[union-attr]
+    assert miss_res.is_error
+    assert "ego-browser" in miss_res.content

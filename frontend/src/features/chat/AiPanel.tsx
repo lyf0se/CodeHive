@@ -1416,6 +1416,9 @@ export function AiPanel({
                   : `/w/${workspaceId}/code?path=${encodeURIComponent(path)}`,
               );
             }}
+            onPreviewFile={(path) =>
+              navigate(`/w/${workspaceId}/code?path=${encodeURIComponent(path)}&view=preview`)
+            }
             onOpenRun={(runId) => navigate(`/w/${workspaceId}/runs/${runId}`)}
             home={{
               workspaceName,

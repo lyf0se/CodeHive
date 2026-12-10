@@ -75,6 +75,21 @@ export function workspaceFileRawUrl(workspaceId: string, path: string, rev?: num
   return chatAttachmentSrc(base);
 }
 
+/** 拼接工作区静态 HTML 预览地址，供 `<iframe>` 安全加载并附带可选 API Token。 */
+export function workspaceFilePreviewUrl(
+  workspaceId: string,
+  path: string,
+  rev?: number,
+): string {
+  const encodedPath = path
+    .replace(/^\/+/, "")
+    .split("/")
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+  const base = `${API_BASE}/workspaces/${workspaceId}/preview/${encodedPath}${query({ v: rev })}`;
+  return chatAttachmentSrc(base);
+}
+
 export interface ChatStreamMeta {
   conversation_id: string;
   citations: Citation[];

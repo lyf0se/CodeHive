@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from app.agent.extensions.api import Extension
 
+from .browser_ext import BrowserExtension
 from .compaction_ext import CompactionExtension
 from .codemode_ext import CodemodeExtension
 from .diagnostics_ext import DiagnosticsExtension
@@ -28,6 +29,7 @@ def create_default_extensions() -> list[Extension]:
         MemoryExtension(),
         SubagentExtension(),
         DiagnosticsExtension(),
+        BrowserExtension(),
         LoopGuardExtension(),
         CodemodeExtension(),
         CompactionExtension(),
@@ -35,6 +37,7 @@ def create_default_extensions() -> list[Extension]:
 
 
 __all__ = [
+    "BrowserExtension",
     "CodemodeExtension",
     "CompactionExtension",
     "DiagnosticsExtension",

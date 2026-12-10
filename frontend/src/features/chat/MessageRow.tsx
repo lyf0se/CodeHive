@@ -336,6 +336,8 @@ export const MessageRow = memo(function MessageRow({
 
   onOpenFile,
 
+  onPreviewFile,
+
   onOpenRun,
 
   onProceedPlan,
@@ -358,6 +360,8 @@ export const MessageRow = memo(function MessageRow({
   onRewind?: () => void;
 
   onOpenFile?: (path: string) => void;
+
+  onPreviewFile?: (path: string) => void;
 
   onOpenRun?: (runId: string) => void;
 
@@ -1565,51 +1569,70 @@ export const MessageRow = memo(function MessageRow({
                       hasLineStats ||
                       typeof file.additions === "number" ||
                       typeof file.deletions === "number";
+                    const canPreviewHtml =
+                      Boolean(onPreviewFile) &&
+                      /\.(?:html|htm)$/i.test(file.path) &&
+                      file.status !== "D";
                     return (
-                      <button
+                      <div
                         key={`${file.path}-${file.status}`}
-                        type="button"
-                        onClick={() => openChangedTarget(file.path)}
-                        disabled={!canReview}
-                        title={
-                          message.agentRunId
-                            ? t("chat.openRunDiff")
-                            : t("chat.openDiff")
-                        }
-                        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:hover:bg-transparent"
+                        className="flex w-full items-center gap-1 transition-colors hover:bg-[var(--surface-hover)]"
                       >
-                        <FileCode2
-                          className={cn(
-                            "h-3.5 w-3.5 shrink-0",
-                            fileExtensionTone(file.path, file.status),
-                          )}
-                        />
-                        <span className="shrink-0 text-meta font-medium text-slate-100">
-                          {name}
-                        </span>
-                        {dir ? (
-                          <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-500">
-                            {dir}
-                          </span>
-                        ) : (
-                          <span className="flex-1" />
-                        )}
-                        {hasFileStats ? (
-                          <span className="flex shrink-0 items-center gap-1.5 font-mono text-micro tabular-nums">
-                            <span className="text-mint">+{file.additions ?? 0}</span>
-                            <span className="text-rose">-{file.deletions ?? 0}</span>
-                          </span>
-                        ) : (
-                          <span
+                        <button
+                          type="button"
+                          onClick={() => openChangedTarget(file.path)}
+                          disabled={!canReview}
+                          title={
+                            message.agentRunId
+                              ? t("chat.openRunDiff")
+                              : t("chat.openDiff")
+                          }
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-1.5 text-left disabled:cursor-default"
+                        >
+                          <FileCode2
                             className={cn(
-                              "shrink-0 font-mono text-micro",
-                              changedFileTone(file.status),
+                              "h-3.5 w-3.5 shrink-0",
+                              fileExtensionTone(file.path, file.status),
                             )}
-                          >
-                            {file.status}
+                          />
+                          <span className="shrink-0 text-meta font-medium text-slate-100">
+                            {name}
                           </span>
-                        )}
-                      </button>
+                          {dir ? (
+                            <span className="min-w-0 flex-1 truncate font-mono text-micro text-slate-500">
+                              {dir}
+                            </span>
+                          ) : (
+                            <span className="flex-1" />
+                          )}
+                          {hasFileStats ? (
+                            <span className="flex shrink-0 items-center gap-1.5 font-mono text-micro tabular-nums">
+                              <span className="text-mint">+{file.additions ?? 0}</span>
+                              <span className="text-rose">-{file.deletions ?? 0}</span>
+                            </span>
+                          ) : (
+                            <span
+                              className={cn(
+                                "shrink-0 font-mono text-micro",
+                                changedFileTone(file.status),
+                              )}
+                            >
+                              {file.status}
+                            </span>
+                          )}
+                        </button>
+                        {canPreviewHtml ? (
+                          <button
+                            type="button"
+                            data-testid="turn-change-preview-btn"
+                            onClick={() => onPreviewFile?.(file.path)}
+                            title={t("chat.previewHtmlTitle")}
+                            className="mr-2 shrink-0 cursor-pointer rounded-md border border-accent/40 bg-accent/[0.1] px-2 py-0.5 text-micro font-medium text-accent-soft transition-colors hover:bg-accent/[0.2]"
+                          >
+                            {t("chat.previewHtml")}
+                          </button>
+                        ) : null}
+                      </div>
                     );
                   })}
                 </div>

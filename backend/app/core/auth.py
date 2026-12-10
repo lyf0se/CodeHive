@@ -34,7 +34,9 @@ def provided_token(request: Request) -> str:
     if header_token:
         return header_token
     if request.method == "GET" and (
-        "/chat/attachments/" in request.url.path or request.url.path.endswith("/file/raw")
+        "/chat/attachments/" in request.url.path
+        or request.url.path.endswith("/file/raw")
+        or "/preview/" in request.url.path
     ):
         return request.query_params.get("token", "").strip()
     return ""

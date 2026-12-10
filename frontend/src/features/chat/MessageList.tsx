@@ -49,6 +49,7 @@ export function MessageList({
   onRewind,
   onRegenerate,
   onOpenFile,
+  onPreviewFile,
   onOpenRun,
   workspaceId,
   conversationId,
@@ -78,6 +79,7 @@ export function MessageList({
   onRewind?: (message: UiMessage) => void;
   onRegenerate: () => void;
   onOpenFile: (path: string) => void;
+  onPreviewFile?: (path: string) => void;
   onOpenRun: (runId: string) => void;
   workspaceId?: string;
   conversationId?: string;
@@ -232,6 +234,7 @@ export function MessageList({
                   }
                   onRegenerate={isLastAssistant ? onRegenerate : undefined}
                   onOpenFile={onOpenFile}
+                  onPreviewFile={onPreviewFile}
                   onOpenRun={onOpenRun}
                   onProceedPlan={isLastAssistant ? onProceedPlan : undefined}
                   canApprovePlan={allowPlanApproval}

@@ -383,3 +383,105 @@ async def test_compaction_extension_instructions_and_two_stage_compression(
     first_tr = masked[2].tool_results()[0]
     assert json.loads(first_tr.content)["_masked"] is True
     assert "Z" * 1600 in msgs[2].tool_results()[0].content
+
+
+@pytest.mark.asyncio
+async def test_loop_guard_ignores_scratch_and_accepts_static_asset_verify(tmp_path: Path) -> None:
+    """验证 .codehive 临时脚本不污染脏文件，静态单页运行脚本/浏览器校验不误触软门禁。"""
+    from app.agent.extensions.builtin.loop_guard_ext import LoopGuardExtension
+
+    async def _ok_write(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True})
+
+    async def _ok_bash(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "returncode": 0})
+
+    registry = ToolRegistry(
+        [
+            ToolDefinition("write_file", "write", {"type": "object"}, _ok_write, read_only=False),
+            ToolDefinition("bash", "bash", {"type": "object"}, _ok_bash, read_only=False),
+        ]
+    )
+
+    # 1. 写入 .codehive/ 内部脚本：不触发 soft_verify_gate
+    p1 = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="w1",
+                        name="write_file",
+                        arguments={"path": ".codehive/ego_verify.mjs", "content": "console.log(1)"},
+                    )
+                ]
+            ),
+            AgentMessage.assistant(text="脚本已清理完成。"),
+        ]
+    )
+    rt1 = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p1,
+        registry=registry,
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-scratch",
+    )
+    _ = [ev async for ev in rt1.prompt("写临时脚本", approval_mode="auto")]
+    assert len(p1.seen_messages) == 2  # 仅首轮 + 工具结果轮，无软门禁续轮
+
+    # 2. 写入 index.html 后运行 python 静态校验脚本：认定已验证，不触发软门禁
+    p2 = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="w2",
+                        name="write_file",
+                        arguments={"path": "index.html", "content": "<html></html>"},
+                    ),
+                    ToolCallBlock(
+                        id="b2",
+                        name="bash",
+                        arguments={"command": "python -c \"print('ok')\""},
+                    ),
+                ]
+            ),
+            AgentMessage.assistant(text="页面静态自检通过。"),
+        ]
+    )
+    rt2 = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p2,
+        registry=registry,
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-html-verify",
+    )
+    _ = [ev async for ev in rt2.prompt("生成单页", approval_mode="auto")]
+    assert len(p2.seen_messages) == 2
+
+    # 3. 写入普通 .py 源码后仅运行 ls：仍触发 soft_verify_gate
+    p3 = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="w3",
+                        name="write_file",
+                        arguments={"path": "app.py", "content": "x = 1\n"},
+                    ),
+                    ToolCallBlock(id="b3", name="bash", arguments={"command": "ls"}),
+                ]
+            ),
+            AgentMessage.assistant(text="已改完。"),
+            AgentMessage.assistant(text="已补充说明。"),
+        ]
+    )
+    rt3 = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p3,
+        registry=registry,
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-py-softgate",
+    )
+    _ = [ev async for ev in rt3.prompt("改py文件", approval_mode="auto")]
+    all_seen = "\n".join(m.content for batch in p3.seen_messages for m in batch)
+    assert "交付前验证提醒" in all_seen

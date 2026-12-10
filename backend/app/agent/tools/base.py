@@ -84,6 +84,19 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
         "抓取并提取网页正文。",
         ("仅在需要外部资料时调用，优先使用本地代码证据。",),
     ),
+    "browser_open": (
+        "在后台无头浏览器中打开工作区 HTML 文件或受信任本地 URL。",
+        ("前端/HTML 页面改完后用 browser_open + browser_screenshot + browser_console 实测。",),
+    ),
+    "browser_screenshot": (
+        "对当前无头浏览器页面截图并直接返回多模态图片（支持 region 局部放大）。",
+        (),
+    ),
+    "browser_console": ("读取当前页面的控制台输出与未捕获 pageerror 异常。", ()),
+    "browser_eval": ("在当前无头页面上下文执行 JS 探针并返回 JSON 结果。", ()),
+    "browser_interact": ("对当前无头页面执行点击、拖拽、输入、按键等真实交互。", ()),
+    "browser_resize": ("切换无头页面视口尺寸（desktop/mobile 或自定义宽高）验证响应式布局。", ()),
+    "browser_close": ("关闭当前会话的无头浏览器上下文。", ()),
     "todo_write": (
         "维护任务清单与进度。",
         ("多步骤任务开始前先建立清单，并在阶段完成后更新。",),
@@ -94,6 +107,10 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "run_subagent": ("派生子代理执行独立子任务。", ()),
     "list_skills": ("列出可用技能及其允许工具。", ()),
+    "read_skill": (
+        "按名称读取可用技能的完整 SKILL.md 或技能目录内参考文件。",
+        ("使用技能前先调用 read_skill 读取完整说明，勿直接用 read_file 访问工作区外技能路径。",),
+    ),
     "lsp_definition": ("跳转到符号定义位置。", ()),
     "lsp_references": ("查找符号的全部引用。", ()),
     "remember": ("写入长期记忆。", ()),

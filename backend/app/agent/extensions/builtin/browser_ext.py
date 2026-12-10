@@ -1,0 +1,347 @@
+"""内置无头浏览器验证扩展（BrowserExtension）。
+
+为 Agent 提供后台无头浏览器自检闭环：
+`browser_open` / `browser_screenshot` / `browser_console` / `browser_eval` /
+`browser_interact` / `browser_resize` / `browser_close`。
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
+from app.agent.tools.base import ToolDefinition, ToolExecutionResult
+from app.agent.tools.browser import get_browser_manager
+from app.agent.tools.image import process_image
+from app.core.config import settings
+
+
+def _session_key(ctx: ExtensionContext) -> str:
+    return str(ctx.conversation_id or "default")
+
+
+def _workspace_root(ctx: ExtensionContext) -> Path:
+    return Path(ctx.workspace_root).expanduser().resolve()
+
+
+def _trust_root(ctx: ExtensionContext) -> Path:
+    return Path(getattr(ctx, "workspace_root_origin", None) or ctx.workspace_root).expanduser().resolve()
+
+
+async def _exec_browser_open(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+    if not settings.browser_enabled:
+        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    target = str((args or {}).get("target") or "").strip()
+    if not target:
+        return ToolExecutionResult.error_json("target is required")
+    try:
+        res = await get_browser_manager().open(
+            _session_key(ctx),
+            target=target,
+            workspace_root=_workspace_root(ctx),
+            trust_root=_trust_root(ctx),
+            viewport_preset=(args or {}).get("viewport"),
+            width=(args or {}).get("width"),
+            height=(args or {}).get("height"),
+            wait_ms=int((args or {}).get("wait_ms") or 300),
+            timeout_ms=int((args or {}).get("timeout_ms") or 15000),
+        )
+        return ToolExecutionResult.ok_json(res)
+    except Exception as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
+
+async def _exec_browser_screenshot(
+    args: dict[str, Any], ctx: ExtensionContext
+) -> ToolExecutionResult:
+    if not settings.browser_enabled:
+        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    try:
+        png_bytes, meta = await get_browser_manager().screenshot(
+            _session_key(ctx),
+            full_page=bool((args or {}).get("full_page", False)),
+            region=(args or {}).get("region"),
+            wait_ms=int((args or {}).get("wait_ms") or 0),
+        )
+    except Exception as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
+    state = getattr(ctx, "state", None)
+    supports_vision = state.get("supports_vision", True) if isinstance(state, dict) else True
+    if not supports_vision:
+        meta["image_omitted"] = True
+        meta["note"] = "当前模型不支持图片输入，已仅返回页面状态与错误统计；请结合 browser_eval/browser_console 检查。"
+        return ToolExecutionResult.ok_json(meta)
+
+    processed = process_image(png_bytes, name="browser_screenshot.png")
+    if not processed.ok:
+        return ToolExecutionResult.error_json(processed.message or "截图编码失败")
+    if processed.hints:
+        meta["image_hints"] = list(processed.hints)
+    return ToolExecutionResult(
+        content=json.dumps(meta, ensure_ascii=False),
+        details={"image": True, "mime_type": processed.mime_type},
+        images=(processed.to_block(),),
+    )
+
+
+async def _exec_browser_console(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+    if not settings.browser_enabled:
+        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    try:
+        res = await get_browser_manager().console(
+            _session_key(ctx),
+            only_errors=bool((args or {}).get("only_errors", False)),
+            limit=int((args or {}).get("limit") or 50),
+            clear=bool((args or {}).get("clear", False)),
+        )
+        return ToolExecutionResult.ok_json(res)
+    except Exception as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
+
+async def _exec_browser_eval(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+    if not settings.browser_enabled:
+        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    script = str((args or {}).get("script") or "").strip()
+    if not script:
+        return ToolExecutionResult.error_json("script is required")
+    try:
+        res = await get_browser_manager().eval_js(
+            _session_key(ctx),
+            script=script,
+            timeout_ms=int((args or {}).get("timeout_ms") or 10000),
+        )
+        return ToolExecutionResult.ok_json(res)
+    except Exception as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
+
+async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+    if not settings.browser_enabled:
+        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    action = str((args or {}).get("action") or "").strip()
+    if not action:
+        return ToolExecutionResult.error_json("action is required")
+    try:
+        res = await get_browser_manager().interact(
+            _session_key(ctx),
+            action=action,
+            selector=(args or {}).get("selector"),
+            x=(args or {}).get("x"),
+            y=(args or {}).get("y"),
+            to_x=(args or {}).get("to_x"),
+            to_y=(args or {}).get("to_y"),
+            text=(args or {}).get("text"),
+            key=(args or {}).get("key"),
+            wait_ms=int((args or {}).get("wait_ms") or 200),
+            steps=int((args or {}).get("steps") or 12),
+        )
+        return ToolExecutionResult.ok_json(res)
+    except Exception as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
+
+async def _exec_browser_resize(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+    if not settings.browser_enabled:
+        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    try:
+        res = await get_browser_manager().resize(
+            _session_key(ctx),
+            preset=(args or {}).get("preset"),
+            width=(args or {}).get("width"),
+            height=(args or {}).get("height"),
+        )
+        return ToolExecutionResult.ok_json(res)
+    except Exception as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
+
+async def _exec_browser_close(_args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+    if not settings.browser_enabled:
+        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    try:
+        res = await get_browser_manager().close_session(_session_key(ctx))
+        return ToolExecutionResult.ok_json(res)
+    except Exception as exc:
+        return ToolExecutionResult.error_json(str(exc))
+
+
+class BrowserExtension(Extension):
+    """内置无头浏览器自检扩展（提供打开、多模态截图、控制台、JS 探针、交互与视口缩放）。"""
+
+    name = "browser"
+
+    def setup(self, api: ExtensionAPI) -> None:
+        if not settings.browser_enabled:
+            return
+        api.register_tool(
+            ToolDefinition(
+                name="browser_open",
+                label="打开预览页面",
+                read_only=True,
+                description=(
+                    "在后台无头浏览器中打开工作区内 HTML 文件（如 index.html）或受信任本地服务 URL，"
+                    "自动捕获控制台日志与脚本异常。"
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "target": {
+                            "type": "string",
+                            "description": "工作区相对路径（如 index.html）或本地回环 URL",
+                        },
+                        "viewport": {
+                            "type": "string",
+                            "enum": ["desktop", "mobile"],
+                            "description": "可选预设视口：desktop (1280x800) 或 mobile (390x844)",
+                        },
+                        "width": {"type": "integer", "description": "自定义视口宽度（200-3840）"},
+                        "height": {"type": "integer", "description": "自定义视口高度（200-3840）"},
+                        "wait_ms": {"type": "integer", "description": "加载后等待毫秒数，默认 300"},
+                        "timeout_ms": {"type": "integer", "description": "导航超时毫秒数，默认 15000"},
+                    },
+                    "required": ["target"],
+                },
+                execute=_exec_browser_open,
+                source="builtin",
+            )
+        )
+        api.register_tool(
+            ToolDefinition(
+                name="browser_screenshot",
+                label="页面截图",
+                read_only=True,
+                description=(
+                    "对当前无头浏览器页面截图并直接回传图片给视觉模型查看，支持 full_page 或 region 局部放大。"
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "full_page": {"type": "boolean", "description": "是否整页长截图，默认 false"},
+                        "region": {
+                            "type": "object",
+                            "description": "可选局部裁剪放大区域 {x, y, width, height}",
+                            "properties": {
+                                "x": {"type": "number"},
+                                "y": {"type": "number"},
+                                "width": {"type": "number"},
+                                "height": {"type": "number"},
+                            },
+                        },
+                        "wait_ms": {"type": "integer", "description": "截图前等待毫秒数，默认 0"},
+                    },
+                },
+                execute=_exec_browser_screenshot,
+                source="builtin",
+            )
+        )
+        api.register_tool(
+            ToolDefinition(
+                name="browser_console",
+                label="读取控制台",
+                read_only=True,
+                description="读取当前页面记录的控制台日志与未捕获 pageerror 异常。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "only_errors": {
+                            "type": "boolean",
+                            "description": "是否仅返回 error/warning，默认 false",
+                        },
+                        "limit": {"type": "integer", "description": "最多返回条数，默认 50"},
+                        "clear": {"type": "boolean", "description": "读取后是否清空缓冲区，默认 false"},
+                    },
+                },
+                execute=_exec_browser_console,
+                source="builtin",
+            )
+        )
+        api.register_tool(
+            ToolDefinition(
+                name="browser_eval",
+                label="执行页面 JS",
+                read_only=True,
+                description="在当前无头浏览器页面上下文执行 JavaScript 探针并返回 JSON 结果。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "script": {
+                            "type": "string",
+                            "description": "要执行的 JS 表达式或函数体（如 () => document.title）",
+                        },
+                        "timeout_ms": {"type": "integer", "description": "执行超时毫秒数，默认 10000"},
+                    },
+                    "required": ["script"],
+                },
+                execute=_exec_browser_eval,
+                source="builtin",
+            )
+        )
+        api.register_tool(
+            ToolDefinition(
+                name="browser_interact",
+                label="页面交互",
+                read_only=True,
+                description=(
+                    "在当前无头页面执行真实鼠标/键盘交互（click、drag、fill、press、hover、select、wait）。"
+                ),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["click", "drag", "fill", "press", "hover", "select", "wait"],
+                            "description": "交互动作类型",
+                        },
+                        "selector": {"type": "string", "description": "可选 CSS/文本选择器"},
+                        "x": {"type": "number", "description": "起点 X 坐标（CSS 像素）"},
+                        "y": {"type": "number", "description": "起点 Y 坐标（CSS 像素）"},
+                        "to_x": {"type": "number", "description": "drag 终点 X 坐标"},
+                        "to_y": {"type": "number", "description": "drag 终点 Y 坐标"},
+                        "text": {"type": "string", "description": "fill 或 select 的文本值"},
+                        "key": {"type": "string", "description": "press 的按键名（如 Enter）"},
+                        "wait_ms": {"type": "integer", "description": "交互后等待毫秒数，默认 200"},
+                        "steps": {"type": "integer", "description": "drag 平滑插值步数，默认 12"},
+                    },
+                    "required": ["action"],
+                },
+                execute=_exec_browser_interact,
+                source="builtin",
+            )
+        )
+        api.register_tool(
+            ToolDefinition(
+                name="browser_resize",
+                label="调整视口",
+                read_only=True,
+                description="切换无头浏览器视口大小（desktop/mobile 预设或自定义宽高），用于响应式验收。",
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "preset": {
+                            "type": "string",
+                            "enum": ["desktop", "mobile"],
+                            "description": "视口预设：desktop (1280x800) 或 mobile (390x844)",
+                        },
+                        "width": {"type": "integer", "description": "自定义宽度（200-3840）"},
+                        "height": {"type": "integer", "description": "自定义高度（200-3840）"},
+                    },
+                },
+                execute=_exec_browser_resize,
+                source="builtin",
+            )
+        )
+        api.register_tool(
+            ToolDefinition(
+                name="browser_close",
+                label="关闭浏览器",
+                read_only=True,
+                description="关闭当前会话的无头浏览器上下文以释放内存。",
+                parameters={"type": "object", "properties": {}},
+                execute=_exec_browser_close,
+                source="builtin",
+            )
+        )

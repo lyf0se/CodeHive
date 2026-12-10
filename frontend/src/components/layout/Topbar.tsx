@@ -77,9 +77,14 @@ export function Topbar({
   const execTrust = useQuery({
     queryKey: ["exec-trust", current?.id],
     queryFn: () => api.execTrust(current!.id),
-    enabled: sandboxMenuOpen && Boolean(current?.id),
+    enabled: Boolean(current?.id),
+    staleTime: 30_000,
     retry: false,
   });
+
+  const workspaceUntrusted = Boolean(
+    execTrust.data && !execTrust.data.trusted && !execTrust.data.global_allow,
+  );
 
   const grantExecTrust = useMutation({
     mutationFn: () => api.setExecTrust(current!.id, true),
@@ -227,7 +232,11 @@ export function Topbar({
                   ? "text-mint"
                   : "text-amber",
               )}
-              title={sandbox.data.warning || t("sandbox.dockerLabel")}
+              title={
+                sandbox.data.mode !== "docker" && workspaceUntrusted
+                  ? t("sandbox.untrustedWorkspaceDesc")
+                  : sandbox.data.warning || t("sandbox.dockerLabel")
+              }
             >
               {sandbox.data.mode === "docker" && sandbox.data.full ? (
                 <>
@@ -238,6 +247,11 @@ export function Topbar({
                 <>
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   <span>{t("sandbox.dockerUnavailableLabel")}</span>
+                </>
+              ) : workspaceUntrusted ? (
+                <>
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("sandbox.untrustedForcedDockerLabel")}</span>
                 </>
               ) : (
                 <>

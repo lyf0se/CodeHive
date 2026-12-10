@@ -229,12 +229,20 @@ _PROTECTED_CORE_TOOLS = frozenset(
         "search_code",
         "explore_code",
         "list_skills",
+        "read_skill",
         "find_affected_tests",
         "lsp_definition",
         "lsp_references",
         "grep",
         "glob",
         "list_dir",
+        "browser_open",
+        "browser_screenshot",
+        "browser_console",
+        "browser_eval",
+        "browser_interact",
+        "browser_resize",
+        "browser_close",
     }
 )
 _RESERVED_COMMANDS = frozenset({"plan", "计划", "remember", "memory", "reload", "pkg", "skill"})

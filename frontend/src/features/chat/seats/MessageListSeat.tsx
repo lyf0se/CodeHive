@@ -33,6 +33,7 @@ export function MessageListSeat({
   onRewind,
   onRegenerate,
   onOpenFile,
+  onPreviewFile,
   onOpenRun,
   onProceedPlan,
   canApprovePlan,
@@ -65,6 +66,7 @@ export function MessageListSeat({
   onRewind?: (message: UiMessage) => void;
   onRegenerate: () => void;
   onOpenFile: (path: string) => void;
+  onPreviewFile?: (path: string) => void;
   onOpenRun: (runId: string) => void;
   onProceedPlan?: (planText: string) => void;
   canApprovePlan?: boolean;
@@ -99,6 +101,7 @@ export function MessageListSeat({
         onRewind={onRewind}
         onRegenerate={onRegenerate}
         onOpenFile={onOpenFile}
+        onPreviewFile={onPreviewFile}
         onOpenRun={onOpenRun}
         onProceedPlan={onProceedPlan}
         canApprovePlan={canApprovePlan}

@@ -115,6 +115,12 @@ async def lifespan(_: FastAPI):
     except Exception:
         logger.warning("关闭常驻 LSP 进程失败", exc_info=True)
     try:
+        from app.agent.tools.browser import reset_browser_manager
+
+        await reset_browser_manager()
+    except Exception:
+        logger.warning("关闭内置无头浏览器失败", exc_info=True)
+    try:
         # 进程收尾：取消所有会话的 Prompt Cache 预热任务（含在途重放），
         # 并等待其真正退出后才关闭 HTTP 客户端，避免后台重放继续使用旧连接。
         from app.agent.cache import areset_cache_managers

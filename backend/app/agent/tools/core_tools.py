@@ -475,6 +475,35 @@ def _command_to_argv(
     return shlex.split(command, posix=(not _is_windows()))
 
 
+def _build_bash_failure_hint(
+    *,
+    sandbox_mode: str,
+    isolation_reason: str | None,
+    returncode: int,
+    output_text: str,
+    container_linux: bool,
+) -> str:
+    """在命令失败时生成面向模型的环境纠偏提示，减少跨平台与沙箱试错。"""
+    lower = output_text.lower()
+    if sandbox_mode == "docker" and isolation_reason == "untrusted_workspace":
+        if returncode == 127 or "not found" in lower or "syntax error" in lower:
+            return (
+                "当前工作区未信任，命令运行在离线 Linux Docker 容器（sh）中，"
+                "无法访问宿主机 CLI/浏览器与外网；如需宿主机能力，请提示用户先开启「信任工作区」。"
+            )
+    if _is_windows() and not container_linux:
+        if (
+            "parsererror" in lower
+            or "不会被识别为 cmdlet" in output_text
+            or "is not recognized as the name of a cmdlet" in lower
+        ):
+            return (
+                "当前运行在 Windows PowerShell：请勿使用 POSIX 命令或 `&&`，"
+                "复杂多行或含嵌套引号脚本请改用单引号 here-string `@' ... '@` 或临时脚本文件。"
+            )
+    return ""
+
+
 async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     try:
         root = _resolve_root(ctx)
@@ -595,6 +624,16 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
         payload["isolation_reason"] = res.isolation_reason
     if blocked_reason and not output_text:
         payload["error"] = blocked_reason
+    if not res.ok:
+        hint = _build_bash_failure_hint(
+            sandbox_mode=sandbox_mode,
+            isolation_reason=res.isolation_reason,
+            returncode=res.returncode,
+            output_text=output_text,
+            container_linux=container_linux,
+        )
+        if hint:
+            payload["hint"] = hint
 
     details = {
         "returncode": res.returncode,

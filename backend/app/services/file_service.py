@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import mimetypes
 import os
 import uuid
 from pathlib import Path
@@ -31,6 +32,7 @@ from app.schemas.file import (
 
 MAX_EDITOR_CHARS = 400_000
 MAX_RAW_IMAGE_BYTES = 20 * 1024 * 1024
+MAX_PREVIEW_FILE_BYTES = 20 * 1024 * 1024
 PREVIEWABLE_IMAGE_MIMES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -41,6 +43,21 @@ PREVIEWABLE_IMAGE_MIMES: dict[str, str] = {
     ".ico": "image/x-icon",
     ".bmp": "image/bmp",
     ".avif": "image/avif",
+}
+PREVIEWABLE_STATIC_MIMES: dict[str, str] = {
+    **PREVIEWABLE_IMAGE_MIMES,
+    ".html": "text/html; charset=utf-8",
+    ".htm": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".txt": "text/plain; charset=utf-8",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".ttf": "font/ttf",
+    ".map": "application/json; charset=utf-8",
+    ".wasm": "application/wasm",
 }
 
 
@@ -148,6 +165,25 @@ async def resolve_raw_image(workspace: Workspace, relative: str) -> tuple[Path, 
         raise AppError(400, "file_unreadable", str(exc)) from exc
     if size > MAX_RAW_IMAGE_BYTES:
         raise AppError(413, "file_too_large", "图片体积超过 20MB 预览上限")
+    return path, mime_type
+
+
+async def resolve_preview_file(workspace: Workspace, relative: str) -> tuple[Path, str]:
+    """解析工作区内可预览静态文件（HTML/JS/CSS/图片等），严格执行路径与敏感文件守卫。"""
+    path = _guard(workspace, relative)
+    if not path.is_file():
+        raise NotFoundError("file_not_found", f"file not found: {relative}")
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise AppError(400, "file_unreadable", str(exc)) from exc
+    if size > MAX_PREVIEW_FILE_BYTES:
+        raise AppError(413, "file_too_large", "预览文件体积超过 20MB 上限")
+    suffix = path.suffix.lower()
+    mime_type = PREVIEWABLE_STATIC_MIMES.get(suffix)
+    if not mime_type:
+        guessed, _ = mimetypes.guess_type(path.name)
+        mime_type = guessed or "application/octet-stream"
     return path, mime_type
 
 
