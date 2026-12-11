@@ -579,3 +579,79 @@ async def test_agent_loop_low_budget_reminder(tmp_path: Path) -> None:
     _ = [ev async for ev in rt_short.prompt("短任务", approval_mode="auto")]
     all_short_texts = "\n".join(m.content for batch in p_short.seen_messages for m in batch)
     assert "工具轮次预警" not in all_short_texts
+
+
+@pytest.mark.asyncio
+async def test_loop_guard_silent_probe_spin_triggers_and_resets(tmp_path: Path) -> None:
+    """连续 5 次无报错 browser_eval（即使穿插 browser_open）应触发无报错空转预警；read_file/edit_file 后重置计数。"""
+
+    async def _clean_probe(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "error_count": 0, "page_error_count": 0})
+
+    async def _ok_read(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "content": "1: const x = 1;"})
+
+    reg = ToolRegistry(
+        [
+            ToolDefinition("browser_eval", "eval", {"type": "object"}, _clean_probe, read_only=True),
+            ToolDefinition("browser_open", "open", {"type": "object"}, _clean_probe, read_only=True),
+            ToolDefinition("read_file", "read", {"type": "object"}, _ok_read, read_only=True),
+        ]
+    )
+
+    # 连续 5 次 browser_eval（第 3 次穿插 browser_open）-> 触发 silent_spin_guard，之后 read_file 清零再 eval 3 次不再触发
+    provider = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e1", name="browser_eval", arguments={"script": "1"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e2", name="browser_eval", arguments={"script": "2"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id="o1", name="browser_open", arguments={"target": "index.html"})
+                ]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e3", name="browser_eval", arguments={"script": "3"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e4", name="browser_eval", arguments={"script": "4"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e5", name="browser_eval", arguments={"script": "5"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="r1", name="read_file", arguments={"path": "index.html"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e6", name="browser_eval", arguments={"script": "6"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e7", name="browser_eval", arguments={"script": "7"})]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id="e8", name="browser_eval", arguments={"script": "8"})]
+            ),
+            AgentMessage.assistant(text="完成定位并结束。"),
+        ]
+    )
+    rt = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=provider,
+        registry=reg,
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-silent-spin",
+    )
+    _ = [ev async for ev in rt.prompt("排查渲染问题", approval_mode="auto")]
+
+    # 第 5 次 eval 之后发出的下一轮请求中必须带有“无报错空转预警”
+    warn_batches = [
+        batch
+        for batch in provider.seen_messages
+        if any("无报错空转预警" in (m.content or "") for m in batch)
+    ]
+    assert len(warn_batches) >= 1
+    warn_msgs = [m for m in provider.seen_messages[-1] if "无报错空转预警" in (m.content or "")]
+    assert len(warn_msgs) == 1

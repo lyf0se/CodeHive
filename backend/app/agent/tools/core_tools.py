@@ -22,6 +22,7 @@ from app.agent.tools.file_editing import (
     EditMatchError,
     _coerce_bool,
     apply_edits,
+    apply_edits_best_effort,
     atomic_write_bytes,
     file_write_lock,
 )
@@ -415,8 +416,16 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
                     "convert the file to UTF-8 before editing."
                 )
 
+            best_effort = _coerce_bool(args.get("best_effort", False)) and multi_block
+            applied_indices: list[int] = list(range(len(edit_blocks)))
+            failed_blocks: list[dict[str, Any]] = []
             try:
-                after = apply_edits(before, edit_blocks, path=rel)
+                if best_effort:
+                    after, applied_indices, failed_blocks = apply_edits_best_effort(
+                        before, edit_blocks, path=rel
+                    )
+                else:
+                    after = apply_edits(before, edit_blocks, path=rel)
             except (EditMatchError, ValueError) as exc:
                 return ToolExecutionResult.error_json(str(exc))
             # 多块合并后整体体积仍需守住 5 MiB 上限，避免逐块校验通过但结果超限
@@ -432,15 +441,22 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
 
     diff = _unified_diff(rel, before, after)
 
+    payload: dict[str, Any] = {
+        "ok": True,
+        "path": rel,
+        "edits_applied": len(applied_indices),
+        "multi_block": multi_block,
+        "diff": diff[:4000],
+    }
+    if best_effort:
+        payload["partial"] = bool(failed_blocks)
+        payload["applied_indices"] = applied_indices
+        if failed_blocks:
+            payload["failed_edits"] = failed_blocks
+
     return ToolExecutionResult.ok_json(
-        {
-            "ok": True,
-            "path": rel,
-            "edits_applied": len(edit_blocks),
-            "multi_block": multi_block,
-            "diff": diff[:4000],
-        },
-        details={"path": rel, "diff": diff, "edits_applied": len(edit_blocks)},
+        payload,
+        details={"path": rel, "diff": diff, "edits_applied": len(applied_indices)},
         spill_dir=_spill_dir(ctx),
     )
 
@@ -695,8 +711,8 @@ def create_core_tools() -> list[ToolDefinition]:
             read_only=False,
             description=(
                 "对已有文件做局部精准替换：可用 edits 数组一次提交多个互不重叠的编辑块"
-                "（任一块匹配失败则整次调用不写入任何修改），也可继续使用单块 old_string/new_string。"
-                "支持 BOM、智能引号/破折号与缩进容错匹配。"
+                "（默认原子模式任一块失配则不写入；传 best_effort=true 可跳过失配块、落盘其余合法块并返回失败块上下文），"
+                "也可继续使用单块 old_string/new_string。支持 BOM、智能引号/破折号与缩进容错匹配。"
             ),
             parameters={
                 "type": "object",
@@ -704,7 +720,7 @@ def create_core_tools() -> list[ToolDefinition]:
                     "path": {"type": "string", "description": "相对工作区根的文件路径"},
                     "edits": {
                         "type": "array",
-                        "description": "多块原子编辑列表；提供后优先于 old_string/new_string",
+                        "description": "多块编辑列表；提供后优先于 old_string/new_string",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -723,6 +739,10 @@ def create_core_tools() -> list[ToolDefinition]:
                             },
                             "required": ["old_string", "new_string"],
                         },
+                    },
+                    "best_effort": {
+                        "type": "boolean",
+                        "description": "多块编辑容错模式（默认 false 原子模式）；传 true 时跳过个别失配块并落盘其余合法块，同时返回失败块的最近匹配行上下文，适合批量视觉与参数调优",
                     },
                     "old_string": {
                         "type": "string",

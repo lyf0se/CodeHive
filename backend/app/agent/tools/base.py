@@ -50,7 +50,7 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
         "对已有文件做局部精准替换，可一次提交多个互不重叠的编辑块。",
         (
             "编辑前先读取文件，old_string 必须与现有内容完全匹配。",
-            "多块编辑任一块失败时整次调用不会写入。",
+            "多处独立调优优先用 edit_file(edits=[...], best_effort=True) 单轮批量提交，避免逐行改错或整批回滚损耗。",
         ),
     ),
     "bash": (

@@ -426,3 +426,99 @@ def test_pure_deletion_across_levels() -> None:
 
     # 全文件行删除时返回空串而非残留换行
     assert fuzzy_replace("only_line  \n", "only_line\n", "", path="del_all.py") == ""
+
+
+@pytest.mark.asyncio
+async def test_edit_file_best_effort_partial_apply_and_all_fail(tmp_path) -> None:
+    """校验 edit_file 在 best_effort=False 原子回滚、best_effort=True 部分落盘、全失配拒写及重叠块跳过行为。"""
+    import json
+    from types import SimpleNamespace
+
+    from app.agent.tools.core_tools import create_core_tools
+
+    target = tmp_path / "scene.js"
+    original = "const a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\n"
+    target.write_text(original, encoding="utf-8")
+
+    edit_tool = next(t for t in create_core_tools() if t.name == "edit_file")
+    ctx = SimpleNamespace(workspace_root=str(tmp_path), conversation_id="conv-edit-be")
+
+    # 1. best_effort=False：1 块失配导致整次失败，文件不变
+    atomic_res = await edit_tool.execute(
+        {
+            "path": "scene.js",
+            "edits": [
+                {"old_string": "const a = 1;", "new_string": "const a = 10;"},
+                {"old_string": "const missing = 999;", "new_string": "const missing = 0;"},
+                {"old_string": "const c = 3;", "new_string": "const c = 30;"},
+            ],
+            "best_effort": False,
+        },
+        ctx,
+    )
+    assert atomic_res.is_error
+    assert target.read_text(encoding="utf-8") == original
+
+    # 2. best_effort=True：合法 2 块写入，跳过失配块并返回 failed_edits
+    partial_res = await edit_tool.execute(
+        {
+            "path": "scene.js",
+            "edits": [
+                {"old_string": "const a = 1;", "new_string": "const a = 10;"},
+                {"old_string": "const missing = 999;", "new_string": "const missing = 0;"},
+                {"old_string": "const c = 3;", "new_string": "const c = 30;"},
+            ],
+            "best_effort": True,
+        },
+        ctx,
+    )
+    assert not partial_res.is_error
+    partial_data = json.loads(partial_res.content)
+    assert partial_data["partial"] is True
+    assert partial_data["edits_applied"] == 2
+    assert partial_data["applied_indices"] == [0, 2]
+    assert len(partial_data["failed_edits"]) == 1
+    assert partial_data["failed_edits"][0]["index"] == 1
+    assert partial_data["failed_edits"][0]["reason"] == "not_found"
+    assert target.read_text(encoding="utf-8") == (
+        "const a = 10;\nconst b = 2;\nconst c = 30;\nconst d = 4;\n"
+    )
+
+    # 3. best_effort=True 且与已采纳块重叠：跳过重叠块并落盘合法块
+    overlap_res = await edit_tool.execute(
+        {
+            "path": "scene.js",
+            "edits": [
+                {"old_string": "const b = 2;\nconst c = 30;", "new_string": "const b = 20;\nconst c = 300;"},
+                {"old_string": "const b = 2;", "new_string": "const b = 999;"},
+                {"old_string": "const d = 4;", "new_string": "const d = 40;"},
+            ],
+            "best_effort": True,
+        },
+        ctx,
+    )
+    assert not overlap_res.is_error
+    overlap_data = json.loads(overlap_res.content)
+    assert overlap_data["partial"] is True
+    assert overlap_data["applied_indices"] == [0, 2]
+    assert overlap_data["failed_edits"][0]["reason"] == "overlapping_edits"
+    assert target.read_text(encoding="utf-8") == (
+        "const a = 10;\nconst b = 20;\nconst c = 300;\nconst d = 40;\n"
+    )
+
+    # 4. best_effort=True 且全部失配：返回错误且磁盘不变
+    all_fail_res = await edit_tool.execute(
+        {
+            "path": "scene.js",
+            "edits": [
+                {"old_string": "const x = 1;", "new_string": "const x = 2;"},
+                {"old_string": "const y = 1;", "new_string": "const y = 2;"},
+            ],
+            "best_effort": True,
+        },
+        ctx,
+    )
+    assert all_fail_res.is_error
+    assert target.read_text(encoding="utf-8") == (
+        "const a = 10;\nconst b = 20;\nconst c = 300;\nconst d = 40;\n"
+    )

@@ -528,11 +528,13 @@ class VerificationTracker:
         doom_threshold: int = 2,
         max_consecutive_failures: int = 3,
         max_tool_error_repeats: int = 3,
+        max_silent_probe_streak: int = 5,
         root: Path | str | None = None,
     ) -> None:
         self._doom_threshold = max(1, int(doom_threshold))
         self._max_consecutive_failures = max(1, int(max_consecutive_failures))
         self._max_tool_error_repeats = max(1, int(max_tool_error_repeats))
+        self._max_silent_probe_streak = max(2, int(max_silent_probe_streak))
         self._root = root
 
         self.dirty_files: list[str] = []
@@ -546,6 +548,8 @@ class VerificationTracker:
         self._consecutive_failures: int = 0
         self._tool_error_streaks: dict[tuple[str, str], int] = {}
         self._soft_nudge_emitted: bool = False
+        self._silent_probe_streak: int = 0
+        self._silent_probe_nudged_at: int = 0
 
     def record_edit(
         self,
@@ -659,6 +663,40 @@ class VerificationTracker:
     def clear_tool_error(self, tool_name: str, target: str) -> None:
         """在某工具针对目标调用成功后清零其连续错误计数。"""
         self._tool_error_streaks.pop(self._tool_target_key(tool_name, target), None)
+
+    def record_probe_activity(
+        self,
+        tool_name: str,
+        *,
+        is_probe: bool,
+        resets_probe: bool = False,
+    ) -> str | None:
+        """追踪无报错只读探针的连续调用；连续盲探未读改源码时返回收敛预警。"""
+        if resets_probe:
+            self._silent_probe_streak = 0
+            self._silent_probe_nudged_at = 0
+            return None
+        if not is_probe:
+            return None
+
+        self._silent_probe_streak += 1
+        should_nudge = self._silent_probe_streak >= self._max_silent_probe_streak and (
+            self._silent_probe_nudged_at == 0
+            or (self._silent_probe_streak - self._silent_probe_nudged_at)
+            >= self._max_silent_probe_streak
+        )
+        if not should_nudge:
+            return None
+
+        self._silent_probe_nudged_at = self._silent_probe_streak
+        return (
+            f"[无报错空转预警] 已连续执行 {self._silent_probe_streak} 次无报错只读探针"
+            f"（最近工具：`{tool_name}`），期间未读取源码或修改代码。\n"
+            "请立即停止碎片化单点盲测，改为：\n"
+            "1. 使用 `read_file` 直接精读相关核心函数源码（如矩阵变换、着色器、物理步进、事件绑定），从代码逻辑确认根因；\n"
+            "2. 若确需运行时诊断，请把多项关键指标合并进单次 `browser_eval` 脚本一次性采集；\n"
+            "3. 定位清楚后立即用 `edit_file` 批量修复，再用 `browser_open` / `browser_interact(..., screenshot=True)` 验收。"
+        )
 
     def soft_completion_nudge(self) -> str | None:
         """交付软门禁检查：存在未验证修改（含未做交互验证的交互式 HTML）时返回温和提醒（最多 1 次）。"""

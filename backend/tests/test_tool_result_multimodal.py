@@ -455,3 +455,47 @@ async def test_run_agent_loop_write_back_tool_images_reaches_provider() -> None:
     assert len(tool_msgs) == 1
     assert tool_msgs[0].tool_images[0].name == "shot.png"
     assert any(isinstance(e, ToolExecutionEndEvent) for e in events)
+
+
+def test_convert_to_llm_tool_images_sliding_window() -> None:
+    """tool_images 滑动窗口仅保留最近 N 张原图并折叠旧图，同时保留用户上传原图。"""
+    b64_a = base64.b64encode(_png_bytes((4, 4))).decode("ascii")
+    user_img = ImageBlock(mime_type="image/png", data=b64_a, name="user_ref.png")
+    seq: list[AgentMessage] = [AgentMessage.user("参考图", images=[user_img])]
+
+    for idx in range(5):
+        call_id = f"call_shot_{idx}"
+        seq.append(
+            AgentMessage.assistant(
+                tool_calls=[ToolCallBlock(id=call_id, name="browser_open", arguments={})]
+            )
+        )
+        seq.append(
+            AgentMessage.tool_result(
+                tool_call_id=call_id,
+                tool_name="browser_open",
+                content=f'{{"step": {idx}}}',
+                images=[ImageBlock(mime_type="image/png", data=b64_a, name=f"shot_{idx}.png")],
+            )
+        )
+
+    trimmed = convert_to_llm(seq, supports_vision=True, max_tool_images=3)
+    user_msg = next(m for m in trimmed if m.role == "user")
+    assert len(user_msg.images) == 1
+    assert user_msg.images[0].name == "user_ref.png"
+
+    tool_msgs = [m for m in trimmed if m.role == "tool"]
+    assert len(tool_msgs) == 5
+    for old_idx in (0, 1):
+        assert tool_msgs[old_idx].tool_images == ()
+        assert "历史工具截图已折叠" in tool_msgs[old_idx].content
+        assert f"shot_{old_idx}.png" in tool_msgs[old_idx].content
+    for recent_idx in (2, 3, 4):
+        assert len(tool_msgs[recent_idx].tool_images) == 1
+        assert tool_msgs[recent_idx].tool_images[0].name == f"shot_{recent_idx}.png"
+        assert "历史工具截图已折叠" not in tool_msgs[recent_idx].content
+
+    # max_tool_images=0 表示不限制，全部 5 张原图均保留
+    unbounded = convert_to_llm(seq, supports_vision=True, max_tool_images=0)
+    unbounded_tools = [m for m in unbounded if m.role == "tool"]
+    assert all(len(m.tool_images) == 1 for m in unbounded_tools)

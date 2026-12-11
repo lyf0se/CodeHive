@@ -1186,6 +1186,7 @@ async def run_agent_loop(
                     target_model=round_model,
                     target_protocol=round_protocol,
                     supports_vision=round_supports_vision,
+                    max_tool_images=int(settings.agent_max_retained_tool_images),
                 )
 
                 placeholder = AgentMessage.assistant()
@@ -1801,6 +1802,7 @@ async def run_agent_loop(
                         target_model=round_model,
                         target_protocol=round_protocol,
                         supports_vision=round_supports_vision,
+                        max_tool_images=int(settings.agent_max_retained_tool_images),
                     )
                     yield MessageStartEvent(message=AgentMessage.assistant())
                     force_end: StreamEnd | None = None

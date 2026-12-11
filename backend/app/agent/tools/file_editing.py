@@ -22,6 +22,7 @@ import weakref
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
+from typing import Any
 
 _SIMILARITY_THRESHOLD = 0.35
 _CONTEXT_LINES = 2
@@ -1980,21 +1981,8 @@ def _validate_independent_edits(
             )
 
 
-def apply_edits(
-    content: str,
-    edits: Sequence[Mapping[str, object]],
-    *,
-    path: str = "",
-    max_bytes: int | None = None,
-) -> str:
-    """在内存中基于原文统一应用多个编辑块，实现“全有或全无”的原子编辑。
-
-    所有块都相对原始文件定位，经重叠/级联校验后按原文偏移一次性拼接，块与块
-    之间不会因文本插入顺序不同而产生级联、BOM 不对称或混合 EOL 漂移。任一块
-    校验失败、命中区间重叠/级联、或替换后体积超过 ``max_bytes``（默认 5 MiB）
-    安全上限，都会抛出带块序号的 :class:`EditMatchError`（参数格式错误为
-    ``ValueError``）；调用方此时不应把任何中间结果写回磁盘。
-    """
+def _parse_validated_edit_blocks(edits: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    """校验并规范化多块编辑输入。"""
     if isinstance(edits, (str, bytes, bytearray)) or not isinstance(edits, Sequence):
         raise ValueError("edits must be an array of {old_string, new_string} objects")
     if not edits:
@@ -2002,8 +1990,6 @@ def apply_edits(
     if len(edits) > MAX_EDIT_BLOCKS:
         raise ValueError(f"edits supports at most {MAX_EDIT_BLOCKS} blocks, got {len(edits)}")
 
-    effective_max_bytes = MAX_EDIT_CONTENT_BYTES if max_bytes is None else max_bytes
-    total = len(edits)
     blocks: list[dict[str, object]] = []
     for index, edit in enumerate(edits):
         if not isinstance(edit, Mapping):
@@ -2021,6 +2007,47 @@ def apply_edits(
                 "replace_all": _coerce_bool(edit.get("replace_all", False)),
             }
         )
+    return blocks
+
+
+def _splice_operations(bom: str, body: str, operations: list[tuple[int, int, str]], path: str) -> str:
+    """按原文偏移升序拼接已校验互不重叠的替换片段。"""
+    sorted_ops = sorted(operations, key=lambda operation: (operation[0], operation[1]))
+    parts: list[str] = []
+    cursor = 0
+    for start, end, replacement in sorted_ops:
+        if start < cursor:
+            raise EditMatchError(
+                f"edits contain overlapping replacement ranges in {path!r}; "
+                "no changes were written.",
+                path=path,
+                reason="overlapping_edits",
+            )
+        parts.append(body[cursor:start])
+        parts.append(replacement)
+        cursor = end
+    parts.append(body[cursor:])
+    return bom + "".join(parts)
+
+
+def apply_edits(
+    content: str,
+    edits: Sequence[Mapping[str, object]],
+    *,
+    path: str = "",
+    max_bytes: int | None = None,
+) -> str:
+    """在内存中基于原文统一应用多个编辑块，实现“全有或全无”的原子编辑。
+
+    所有块都相对原始文件定位，经重叠/级联校验后按原文偏移一次性拼接，块与块
+    之间不会因文本插入顺序不同而产生级联、BOM 不对称或混合 EOL 漂移。任一块
+    校验失败、命中区间重叠/级联、或替换后体积超过 ``max_bytes``（默认 5 MiB）
+    安全上限，都会抛出带块序号的 :class:`EditMatchError`（参数格式错误为
+    ``ValueError``）；调用方此时不应把任何中间结果写回磁盘。
+    """
+    blocks = _parse_validated_edit_blocks(edits)
+    effective_max_bytes = MAX_EDIT_CONTENT_BYTES if max_bytes is None else max_bytes
+    total = len(blocks)
 
     # 多块编辑先做独立性与重叠校验，避免顺序应用产生难以察觉的错改
     if total > 1:
@@ -2061,20 +2088,119 @@ def apply_edits(
             )
         operations.extend(block_operations)
 
-    # 按原文偏移升序一次性拼接：各块互不重叠，任意顺序都不会互相影响
-    operations.sort(key=lambda operation: (operation[0], operation[1]))
-    parts: list[str] = []
-    cursor = 0
-    for start, end, replacement in operations:
-        if start < cursor:
-            raise EditMatchError(
-                f"edits contain overlapping replacement ranges in {path!r}; "
-                "no changes were written.",
+    return _splice_operations(bom, body, operations, path)
+
+
+def apply_edits_best_effort(
+    content: str,
+    edits: Sequence[Mapping[str, object]],
+    *,
+    path: str = "",
+    max_bytes: int | None = None,
+) -> tuple[str, list[int], list[dict[str, Any]]]:
+    """容错应用多块编辑：跳过个别失配/冲突块并落盘其余合法块，返回 ``(new_content, applied_indices, failed_blocks)``。"""
+    blocks = _parse_validated_edit_blocks(edits)
+    effective_max_bytes = MAX_EDIT_CONTENT_BYTES if max_bytes is None else max_bytes
+    bom, body = _split_bom(content)
+
+    accepted_ops: list[tuple[int, int, str]] = []
+    applied_indices: list[int] = []
+    failed_blocks: list[dict[str, Any]] = []
+    accepted_new_norms: list[str] = []
+    accepted_old_norms: list[str] = []
+    projected_bytes = _encoded_len(content)
+
+    for index, block in enumerate(blocks):
+        old_str = str(block["old_string"])
+        new_str = str(block["new_string"])
+        try:
+            block_ops = _resolve_edit_operations(
+                content,
+                old_str,
+                new_str,
+                replace_all=bool(block["replace_all"]),
                 path=path,
-                reason="overlapping_edits",
+                max_bytes=effective_max_bytes,
             )
-        parts.append(body[cursor:start])
-        parts.append(replacement)
-        cursor = end
-    parts.append(body[cursor:])
-    return bom + "".join(parts)
+        except EditMatchError as exc:
+            failed_blocks.append(
+                {
+                    "index": index,
+                    "reason": exc.reason,
+                    "error": str(exc),
+                    "candidate_lines": list(exc.candidate_lines),
+                    "closest_snippet": exc.closest_snippet,
+                }
+            )
+            continue
+
+        # 仅与已采纳块的区间检测重叠
+        overlap = any(
+            s1 < e2 and s2 < e1
+            for s1, e1, _ in block_ops
+            for s2, e2, _ in accepted_ops
+        )
+        if overlap:
+            failed_blocks.append(
+                {
+                    "index": index,
+                    "reason": "overlapping_edits",
+                    "error": f"edits[{index}] overlaps with an earlier accepted edit block",
+                    "candidate_lines": list(_span_lines(body, [(s, e) for s, e, _ in block_ops])),
+                    "closest_snippet": "",
+                }
+            )
+            continue
+
+        norm_old = _normalize_for_containment(old_str, strip_bom=False)
+        norm_new = _normalize_for_containment(new_str, strip_bom=bool(bom))
+        cascade = bool(norm_old and any(norm_old in prev_new for prev_new in accepted_new_norms)) or bool(
+            norm_new and any(prev_old and prev_old in norm_new for prev_old in accepted_old_norms)
+        )
+        if cascade:
+            failed_blocks.append(
+                {
+                    "index": index,
+                    "reason": "cascading_edits",
+                    "error": f"edits[{index}] cascades/swaps with an earlier accepted edit block",
+                    "candidate_lines": list(_span_lines(body, [(s, e) for s, e, _ in block_ops])),
+                    "closest_snippet": "",
+                }
+            )
+            continue
+
+        delta_bytes = sum(
+            _encoded_len(replacement) - _encoded_len(body[start:end])
+            for start, end, replacement in block_ops
+        )
+        if projected_bytes + delta_bytes > effective_max_bytes:
+            failed_blocks.append(
+                {
+                    "index": index,
+                    "reason": "content_too_large",
+                    "error": f"edits[{index}] exceeds {_format_bytes_limit(effective_max_bytes)} safety limit",
+                    "candidate_lines": [],
+                    "closest_snippet": "",
+                }
+            )
+            continue
+
+        accepted_ops.extend(block_ops)
+        applied_indices.append(index)
+        accepted_new_norms.append(norm_new)
+        accepted_old_norms.append(norm_old)
+        projected_bytes += delta_bytes
+
+    if not applied_indices:
+        first_fail = failed_blocks[0] if failed_blocks else {}
+        summary_lines = [f"edits[{f['index']}]: {f['error']}" for f in failed_blocks]
+        raise EditMatchError(
+            "all edit blocks failed in best_effort mode; no changes were written:\n"
+            + "\n".join(summary_lines),
+            path=path,
+            reason=str(first_fail.get("reason") or "not_found"),
+            candidate_lines=tuple(first_fail.get("candidate_lines") or ()),
+            closest_snippet=str(first_fail.get("closest_snippet") or ""),
+        )
+
+    return _splice_operations(bom, body, accepted_ops, path), applied_indices, failed_blocks

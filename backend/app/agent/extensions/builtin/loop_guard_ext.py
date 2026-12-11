@@ -55,6 +55,20 @@ _INTERACTIVE_VERIFY_CMD_RE = re.compile(
     r"(?:playwright|ego-browser|pytest|py\.test|unittest|vitest|jest)",
     re.IGNORECASE,
 )
+_SILENT_PROBE_TOOLS = frozenset({"browser_eval", "browser_console"})
+_PROBE_RESET_TOOLS = frozenset(
+    {
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "browser_interact",
+        "bash",
+        "run_command",
+        "pwsh",
+        "run_tests",
+    }
+)
 
 
 def _is_interactive_html_edit(call: ToolCallBlock, target: str, ctx: ExtensionContext) -> bool:
@@ -145,6 +159,16 @@ class LoopGuardExtension(Extension):
 
             tracker = _get_tracker(ctx)
             target = _extract_target(call)
+
+            if not result.is_error:
+                if call.name in _SILENT_PROBE_TOOLS:
+                    spin_nudge = tracker.record_probe_activity(call.name, is_probe=True)
+                    if spin_nudge and ctx.queue_steer is not None:
+                        ctx.queue_steer(
+                            AgentMessage.reminder(spin_nudge, source="silent_spin_guard")
+                        )
+                elif call.name in _PROBE_RESET_TOOLS:
+                    tracker.record_probe_activity(call.name, is_probe=False, resets_probe=True)
 
             if call.name in {"write_file", "edit_file", "apply_patch"} and not result.is_error:
                 if not _is_internal_scratch_path(target):
