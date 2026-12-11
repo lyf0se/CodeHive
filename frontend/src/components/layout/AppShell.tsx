@@ -248,18 +248,43 @@ export function AppShell() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [layout, setLayout] = useState<LayoutState>(readLayout);
-  // 窄屏（< lg）没有并排空间放侧栏：常驻侧栏会把主区压成一条窄缝。
-  // 这里只影响渲染，不改写 layout.sideOpen，桌面端记住的偏好保持不变。
-  const [narrow, setNarrow] = useState(
+  // 三档响应式断点：
+  // - >= 1024px：左侧栏 + 主区 + 右侧 AI 助手三栏并排；
+  // - 768px ~ 1023px（半屏）：左侧栏收进抽屉，主区与 AI 助手继续两栏并排；
+  // - < 768px（窄屏）：左右侧均以顶栏下方的滑出抽屉展示，互斥且保留顶栏完整可点。
+  const [narrowSide, setNarrowSide] = useState(
     () => typeof window !== "undefined" && window.innerWidth < 1024,
   );
+  const [aiOverlay, setAiOverlay] = useState(
+    () => typeof window !== "undefined" && window.innerWidth < 768,
+  );
   useEffect(() => {
-    const query = window.matchMedia("(max-width: 1023px)");
-    const sync = () => setNarrow(query.matches);
+    const sideQuery = window.matchMedia("(max-width: 1023px)");
+    const aiQuery = window.matchMedia("(max-width: 767px)");
+    const sync = () => {
+      setNarrowSide(sideQuery.matches);
+      setAiOverlay(aiQuery.matches);
+      if (!sideQuery.matches) {
+        setMobileOpen(false);
+      }
+    };
     sync();
-    query.addEventListener("change", sync);
-    return () => query.removeEventListener("change", sync);
+    sideQuery.addEventListener("change", sync);
+    aiQuery.addEventListener("change", sync);
+    return () => {
+      sideQuery.removeEventListener("change", sync);
+      aiQuery.removeEventListener("change", sync);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [mobileOpen]);
   const activePath = new URLSearchParams(location.search).get("path") ?? undefined;
   const setCurrentWorkspace = useWorkspaceStore((state) => state.setCurrentWorkspace);
   const chatDraft = useChatDraftStore((state) => state.draft);
@@ -288,11 +313,12 @@ export function AppShell() {
     if (current) setCurrentWorkspace(current.id);
   }, [current, setCurrentWorkspace]);
 
-  // Diff 选区点“问 AI”时，确保右侧对话面板已经打开。
+  // Diff 选区点“问 AI”时，确保右侧对话面板已经打开（窄屏下同步收起左侧抽屉）。
   useEffect(() => {
     if (!chatDraft) return;
+    if (aiOverlay) setMobileOpen(false);
     setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true }));
-  }, [chatDraft]);
+  }, [chatDraft, aiOverlay]);
 
   // 布局尺寸同时写进 CSS 变量：面板用 var(--side-w) 等读取，
   // 拖拽时改的是变量而不是 React state（见 useDragWidth）。
@@ -338,14 +364,16 @@ export function AppShell() {
     }, []),
   );
 
-  // 状态提交后把最终值同步回 CSS 变量（拖拽中变量已由 rAF 写入，这里只是兜底对齐）。
+  // 状态提交后把最终值同步回 CSS 变量（拖拽中变量已由 rAF 写入，这里只是兜底对齐），
+  // 并根据当前是否半屏钳制 AI 面板最大宽度，防止缩窄窗口时压垮主编辑区。
   useLayoutEffect(() => {
     const node = shellRef.current;
     if (!node) return;
     node.style.setProperty("--side-w", `${layout.sideWidth}px`);
     node.style.setProperty("--ai-w", `${layout.aiWidth}px`);
+    node.style.setProperty("--ai-max-w", narrowSide ? "46vw" : "50vw");
     node.style.setProperty("--panel-h", `${layout.panelHeight}px`);
-  }, [layout.sideWidth, layout.aiWidth, layout.panelHeight]);
+  }, [layout.sideWidth, layout.aiWidth, layout.panelHeight, narrowSide]);
 
   // 拖拽中暂停 resize 派发：Monaco 的 automaticLayout 每帧重排会让拖拽掉帧，
   // 松手后的那一次提交才通知画布类组件重新适配。
@@ -388,14 +416,30 @@ export function AppShell() {
           if (current) setQuickOpen(true);
           break;
         case "toggleSidebar":
-          setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }));
+          if (narrowSide) {
+            setMobileOpen((prev) => {
+              const next = !prev;
+              if (next && aiOverlay) {
+                setLayout((value) => ({ ...value, aiOpen: false }));
+              }
+              return next;
+            });
+          } else {
+            setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }));
+          }
           break;
         case "togglePanel":
           setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }));
           break;
         case "toggleAi":
         case "toggleRightSidebar":
-          if (current) setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }));
+          if (current) {
+            setLayout((value) => {
+              const next = !value.aiOpen;
+              if (next && aiOverlay) setMobileOpen(false);
+              return { ...value, aiOpen: next };
+            });
+          }
           break;
         case "presentation":
           usePresentationStore.getState().toggle();
@@ -424,6 +468,7 @@ export function AppShell() {
         case "archiveConversation":
         case "forkConversation":
           if (current) {
+            if (aiOverlay) setMobileOpen(false);
             setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true }));
           }
           window.dispatchEvent(new CustomEvent("codehive:command", { detail: id }));
@@ -443,7 +488,7 @@ export function AppShell() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [current]);
+  }, [current, narrowSide, aiOverlay]);
 
   if (workspaces.isLoading) {
     return <AppShellSkeleton />;
@@ -463,19 +508,41 @@ export function AppShell() {
       <Topbar
         current={current}
         workspaces={workspaces.data ?? []}
-        sideOpen={layout.sideOpen}
+        sideOpen={narrowSide ? mobileOpen : layout.sideOpen}
         aiOpen={layout.aiOpen}
         panelOpen={layout.panelOpen}
-        onMenu={() => setMobileOpen(true)}
+        onMenu={() =>
+          setMobileOpen((prev) => {
+            const next = !prev;
+            if (next && aiOverlay) {
+              setLayout((value) => ({ ...value, aiOpen: false }));
+            }
+            return next;
+          })
+        }
         onCommand={() => setCommandOpen(true)}
-        onOpenScm={() => setLayout((value) => ({ ...value, view: "scm", sideOpen: true }))}
+        onOpenScm={() => {
+          if (narrowSide) {
+            if (aiOverlay) setLayout((value) => ({ ...value, aiOpen: false }));
+            setMobileOpen(true);
+            setLayout((value) => ({ ...value, view: "scm", sideOpen: true }));
+          } else {
+            setLayout((value) => ({ ...value, view: "scm", sideOpen: true }));
+          }
+        }}
         onToggleSide={() => setLayout((value) => ({ ...value, sideOpen: !value.sideOpen }))}
-        onToggleAi={() => setLayout((value) => ({ ...value, aiOpen: !value.aiOpen }))}
+        onToggleAi={() =>
+          setLayout((value) => {
+            const next = !value.aiOpen;
+            if (next && aiOverlay) setMobileOpen(false);
+            return { ...value, aiOpen: next };
+          })
+        }
         onTogglePanel={() => setLayout((value) => ({ ...value, panelOpen: !value.panelOpen }))}
       />
       {/* 通栏分栏：各区之间只靠 1px 描边分隔，没有卡片间距与圆角，工作台读起来是一个整体。 */}
       <div className="flex min-h-0 flex-1">
-        {narrow ? null : (
+        {narrowSide ? null : (
           <ActivityBar
             workspaceId={current?.id}
             activeView={layout.view}
@@ -484,7 +551,7 @@ export function AppShell() {
           />
         )}
 
-        {layout.sideOpen && current && !narrow ? (
+        {layout.sideOpen && current && !narrowSide ? (
           <>
             <SidePanel
               workspace={current}
@@ -515,8 +582,10 @@ export function AppShell() {
                     <Outlet
                       context={{
                         workspace: current,
-                        openAi: () =>
-                          setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true })),
+                        openAi: () => {
+                          if (aiOverlay) setMobileOpen(false);
+                          setLayout((value) => (value.aiOpen ? value : { ...value, aiOpen: true }));
+                        },
                         openQuickOpen: () => {
                           if (current) setQuickOpen(true);
                         },
@@ -549,7 +618,7 @@ export function AppShell() {
 
             {current ? (
               <>
-                {layout.aiOpen && !narrow ? (
+                {layout.aiOpen && !aiOverlay ? (
                   <Splitter
                     dragging={aiDrag.dragging}
                     onStart={aiDrag.start}
@@ -558,22 +627,45 @@ export function AppShell() {
                   />
                 ) : null}
                 <div
-                  className={cn(narrow && layout.aiOpen ? "fixed inset-0 z-40 flex" : "contents")}
-                  // 窄屏下 AI 面板是全屏浮层，宽度由视口决定，不继承桌面拖拽变量。
+                  data-testid={aiOverlay && layout.aiOpen ? "ai-drawer-overlay" : undefined}
+                  className={cn(
+                    aiOverlay && layout.aiOpen
+                      ? "fixed inset-x-0 top-11 bottom-0 z-40 flex justify-end"
+                      : "contents",
+                  )}
+                  // 极窄屏（<768px）下 AI 面板作为顶栏下方的右侧抽屉展开，带半透明遮罩与平滑限宽。
                   style={
-                    narrow
-                      ? ({ "--ai-w": `${Math.min(window.innerWidth, 420)}px` } as React.CSSProperties)
+                    aiOverlay
+                      ? ({
+                          "--ai-w": "min(420px, calc(100vw - 24px))",
+                          "--ai-max-w": "calc(100vw - 24px)",
+                        } as React.CSSProperties)
                       : undefined
                   }
                 >
-                <AiPanel
-                  workspaceId={current.id}
-                  workspaceName={current.name}
-                  hasIndex={Boolean(current.active_index_job_id)}
-                  width={narrow ? Math.min(window.innerWidth, 420) : layout.aiWidth}
-                  open={layout.aiOpen}
-                  onClose={() => setLayout((value) => ({ ...value, aiOpen: false }))}
-                />
+                  {aiOverlay && layout.aiOpen ? (
+                    <div
+                      data-testid="ai-drawer-backdrop"
+                      className="absolute inset-0 bg-black/35 backdrop-blur-[1px]"
+                      onClick={() => setLayout((value) => ({ ...value, aiOpen: false }))}
+                    />
+                  ) : null}
+                  <div
+                    className={cn(
+                      aiOverlay && layout.aiOpen
+                        ? "relative z-10 ml-auto flex h-full shrink-0 border-l border-line-strong shadow-[var(--shadow-panel)]"
+                        : "contents",
+                    )}
+                  >
+                    <AiPanel
+                      workspaceId={current.id}
+                      workspaceName={current.name}
+                      hasIndex={Boolean(current.active_index_job_id)}
+                      width={aiOverlay ? Math.min(window.innerWidth - 24, 420) : layout.aiWidth}
+                      open={layout.aiOpen}
+                      onClose={() => setLayout((value) => ({ ...value, aiOpen: false }))}
+                    />
+                  </div>
                 </div>
               </>
             ) : null}
@@ -627,9 +719,16 @@ export function AppShell() {
       />
 
       {mobileOpen ? (
-        <div className="fixed inset-0 z-50 flex lg:hidden">
-          <div className="absolute inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
-          <div className="relative z-10 flex h-full bg-ink-900">
+        <div
+          data-testid="side-drawer-overlay"
+          className="fixed inset-x-0 top-11 bottom-0 z-40 flex lg:hidden"
+        >
+          <div
+            data-testid="side-drawer-backdrop"
+            className="absolute inset-0 bg-black/35 backdrop-blur-[1px]"
+            onClick={() => setMobileOpen(false)}
+          />
+          <div className="relative z-10 flex h-full max-w-[calc(100vw-24px)] border-r border-line-strong bg-ink-900 shadow-[var(--shadow-panel)]">
             <ActivityBar
               workspaceId={current?.id}
               activeView={layout.view}

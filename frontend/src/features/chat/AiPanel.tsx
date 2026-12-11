@@ -1175,7 +1175,7 @@ export function AiPanel({
         "ai-panel relative min-h-0 shrink-0 flex-col overflow-hidden bg-[var(--surface-raised)]",
         open ? "flex" : "hidden",
       )}
-      style={{ width: `var(--ai-w, ${width}px)` }}
+      style={{ width: `min(var(--ai-w, ${width}px), var(--ai-max-w, 100%))` }}
       aria-label={t("panel.assistant")}
     >
       <PaneHeader

@@ -445,7 +445,7 @@ export function Topbar({
             title={t("topbar.toggleSide")}
             aria-label={t("topbar.toggleSide")}
             aria-pressed={sideOpen}
-            className={toggleClass(sideOpen)}
+            className={cn(toggleClass(sideOpen), "hidden lg:flex")}
           >
             <PanelLeft className="h-4 w-4" />
           </button>
