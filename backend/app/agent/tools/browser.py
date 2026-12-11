@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import urllib.request
 from collections import deque
@@ -35,6 +36,13 @@ _DANGEROUS_SCHEMES = frozenset(
 )
 _MAX_CONSOLE_BUFFER = 200
 _MAX_EVAL_RESULT_CHARS = 12_000
+_CDN_SUBRESOURCE_TYPES = frozenset({"script", "stylesheet", "font", "fetch", "xhr", "other"})
+
+
+def _allowed_cdn_hosts() -> frozenset[str]:
+    """解析允许只读加载的公共前端静态 CDN 域名列表。"""
+    raw = str(getattr(settings, "browser_allowed_cdn_hosts", "") or "")
+    return frozenset(h.strip().lower() for h in re.split(r"[,;\s]+", raw) if h.strip())
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +78,7 @@ class BrowserSession:
     page_errors: deque[BrowserConsoleEntry] = field(
         default_factory=lambda: deque(maxlen=_MAX_CONSOLE_BUFFER)
     )
+    blocked_urls: deque[str] = field(default_factory=lambda: deque(maxlen=30))
     last_used: float = field(default_factory=time.monotonic)
     current_url: str = ""
     viewport: dict[str, int] = field(default_factory=lambda: dict(VIEWPORT_PRESETS["desktop"]))
@@ -264,11 +273,22 @@ class BrowserSessionManager:
                 except Exception:
                     pass
 
-    def _build_route_handler(self, workspace_root: Path, trusted: bool, allow_external: bool):
+    def _build_route_handler(
+        self,
+        workspace_root: Path,
+        trusted: bool,
+        allow_external: bool,
+        blocked_urls: deque[str] | None = None,
+    ):
         root_resolved = workspace_root.expanduser().resolve()
 
+        def _record_blocked(url: str) -> None:
+            if blocked_urls is not None and url and url not in blocked_urls:
+                blocked_urls.append(url)
+
         async def _route_handler(route: Any) -> None:
-            req_url = str(route.request.url or "")
+            req = route.request
+            req_url = str(req.url or "")
             parsed = urlsplit(req_url)
             scheme = parsed.scheme.lower()
             if scheme in {"data", "blob", "about"}:
@@ -280,6 +300,7 @@ class BrowserSessionManager:
                     _validate_local_file(root_resolved, local_path)
                     await route.continue_()
                 except Exception:
+                    _record_blocked(req_url)
                     await route.abort("blockedbyclient")
                 return
             if scheme in {"http", "https"}:
@@ -290,8 +311,28 @@ class BrowserSessionManager:
                 if trusted and allow_external:
                     await route.continue_()
                     return
+                # 仅放行公共前端静态 CDN 的只读 GET 子资源，严防顶层导航与写请求外泄。
+                is_cdn_allowed = bool(getattr(settings, "browser_allow_cdn_subresources", True))
+                method = str(getattr(req, "method", "GET") or "GET").upper()
+                res_type = str(getattr(req, "resource_type", "other") or "other").lower()
+                try:
+                    is_nav = bool(req.is_navigation_request())
+                except Exception:
+                    is_nav = False
+                if (
+                    scheme == "https"
+                    and is_cdn_allowed
+                    and method == "GET"
+                    and not is_nav
+                    and res_type in _CDN_SUBRESOURCE_TYPES
+                    and host in _allowed_cdn_hosts()
+                ):
+                    await route.continue_()
+                    return
+                _record_blocked(req_url)
                 await route.abort("blockedbyclient")
                 return
+            _record_blocked(req_url)
             await route.abort("blockedbyclient")
 
         return _route_handler
@@ -324,9 +365,10 @@ class BrowserSessionManager:
 
             browser = await self._ensure_browser()
             context = await browser.new_context(viewport=viewport)
+            blocked_urls: deque[str] = deque(maxlen=30)
             await context.route(
                 "**/*",
-                self._build_route_handler(workspace_root, trusted, allow_external),
+                self._build_route_handler(workspace_root, trusted, allow_external, blocked_urls),
             )
             page = await context.new_page()
             sess = BrowserSession(
@@ -335,6 +377,7 @@ class BrowserSessionManager:
                 trusted=trusted,
                 context=context,
                 page=page,
+                blocked_urls=blocked_urls,
                 viewport=dict(viewport),
             )
 
@@ -382,6 +425,20 @@ class BrowserSessionManager:
             return sess
 
     @staticmethod
+    def _blocked_payload(sess: BrowserSession) -> dict[str, Any]:
+        if not sess.blocked_urls:
+            return {}
+        return {
+            "blocked_external_urls": list(sess.blocked_urls),
+            "blocked_external_hint": (
+                "以上外域请求被内置无头浏览器安全策略拦截（并非用户真实浏览器断网）。"
+                "若需加载 Three.js 等标准前端库，请改用受支持的公共静态 CDN"
+                "（如 cdn.jsdelivr.net / unpkg.com / cdnjs.cloudflare.com / esm.sh），"
+                "严禁因此从零手写山寨 Three.js 替代引擎。"
+            ),
+        }
+
+    @staticmethod
     def _error_summary(sess: BrowserSession) -> tuple[int, int, list[dict[str, Any]]]:
         console_errors = [item for item in sess.console_logs if item.level == "error"]
         page_errs = list(sess.page_errors)
@@ -423,6 +480,7 @@ class BrowserSessionManager:
         async with sess.lock:
             sess.console_logs.clear()
             sess.page_errors.clear()
+            sess.blocked_urls.clear()
             if sess.viewport != vp:
                 await sess.page.set_viewport_size(vp)
                 sess.viewport = dict(vp)
@@ -449,6 +507,7 @@ class BrowserSessionManager:
                 "page_error_count": p_err_cnt,
                 "error_count": c_err_cnt + p_err_cnt,
                 "recent_errors": recent,
+                **self._blocked_payload(sess),
             }
 
     async def screenshot(
@@ -487,6 +546,7 @@ class BrowserSessionManager:
                 "page_error_count": p_err_cnt,
                 "error_count": c_err_cnt + p_err_cnt,
                 "recent_errors": recent,
+                **self._blocked_payload(sess),
             }
             return png_bytes, meta
 
@@ -516,6 +576,7 @@ class BrowserSessionManager:
                 "console_error_count": c_err_cnt,
                 "page_error_count": p_err_cnt,
                 "error_count": c_err_cnt + p_err_cnt,
+                **self._blocked_payload(sess),
             }
             if clear:
                 sess.console_logs.clear()
@@ -645,6 +706,7 @@ class BrowserSessionManager:
                 "page_error_count": p_err_cnt,
                 "error_count": c_err_cnt + p_err_cnt,
                 "recent_errors": recent,
+                **self._blocked_payload(sess),
             }
 
     async def resize(
@@ -674,6 +736,7 @@ class BrowserSessionManager:
                 "page_error_count": p_err_cnt,
                 "error_count": c_err_cnt + p_err_cnt,
                 "recent_errors": recent,
+                **self._blocked_payload(sess),
             }
 
     async def close_session(self, session_id: str) -> dict[str, Any]:

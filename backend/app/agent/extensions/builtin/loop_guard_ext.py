@@ -188,6 +188,10 @@ class LoopGuardExtension(Extension):
                     err_cnt = int(parsed_browser.get("error_count") or 0) + int(
                         parsed_browser.get("page_error_count") or 0
                     )
+                    tracker.record_browser_status(
+                        error_count=err_cnt,
+                        recent_errors=parsed_browser.get("recent_errors") or (),
+                    )
                     if err_cnt == 0:
                         tracker.record_verification(
                             call.name,
@@ -264,8 +268,17 @@ class LoopGuardExtension(Extension):
                 return None
             if ctx.state.get("soft_gate_triggered"):
                 return None
+            last_asst_text = ""
+            for msg in reversed(_turn_messages):
+                if getattr(msg, "role", "") == "assistant":
+                    last_asst_text = (
+                        msg.text_content()
+                        if hasattr(msg, "text_content")
+                        else str(getattr(msg, "content", "") or "")
+                    )
+                    break
             tracker = _get_tracker(ctx)
-            nudge = tracker.soft_completion_nudge()
+            nudge = tracker.soft_completion_nudge(last_assistant_text=last_asst_text)
             if nudge and ctx.queue_follow_up is not None:
                 ctx.state["soft_gate_triggered"] = True
                 ctx.queue_follow_up(AgentMessage.reminder(nudge, source="soft_verify_gate"))

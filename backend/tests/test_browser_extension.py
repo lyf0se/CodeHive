@@ -655,3 +655,169 @@ async def test_loop_guard_silent_probe_spin_triggers_and_resets(tmp_path: Path) 
     assert len(warn_batches) >= 1
     warn_msgs = [m for m in provider.seen_messages[-1] if "无报错空转预警" in (m.content or "")]
     assert len(warn_msgs) == 1
+
+
+@pytest.mark.asyncio
+async def test_browser_cdn_subresource_allowlist_and_blocked_reporting(tmp_path: Path) -> None:
+    """校验静态 CDN 只读子资源放行、非白名单外域拦截透传与真实 Chrome 加载 Three.js。"""
+    from collections import deque
+
+    from app.agent.tools.browser import BrowserSession, BrowserSessionManager
+
+    mgr = BrowserSessionManager()
+    blocked_urls: deque[str] = deque(maxlen=30)
+    handler = mgr._build_route_handler(
+        tmp_path, trusted=False, allow_external=False, blocked_urls=blocked_urls
+    )
+
+    actions: list[str] = []
+
+    class _FakeRequest:
+        def __init__(self, url: str, *, method: str = "GET", res_type: str = "script", nav: bool = False):
+            self.url = url
+            self.method = method
+            self.resource_type = res_type
+            self._nav = nav
+
+        def is_navigation_request(self) -> bool:
+            return self._nav
+
+    class _FakeRoute:
+        def __init__(self, req: _FakeRequest):
+            self.request = req
+
+        async def continue_(self) -> None:
+            actions.append(f"continue:{self.request.url}")
+
+        async def abort(self, reason: str = "") -> None:
+            actions.append(f"abort:{reason}:{self.request.url}")
+
+    # 1. 白名单 GET script（非导航，即使未信任工作区）-> 放行
+    await handler(_FakeRoute(_FakeRequest("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js")))
+    assert actions[-1].startswith("continue:")
+
+    # 2. 白名单域名但 POST 或导航请求 -> 拦截并记录
+    await handler(_FakeRoute(_FakeRequest("https://cdn.jsdelivr.net/api", method="POST")))
+    await handler(_FakeRoute(_FakeRequest("https://cdn.jsdelivr.net/page.html", res_type="document", nav=True)))
+    assert len(blocked_urls) == 2
+
+    # 3. 非白名单外域脚本 -> 拦截并透传 blocked_external_urls + 提示
+    await handler(_FakeRoute(_FakeRequest("https://evil.example.com/tracker.js")))
+    assert actions[-1].startswith("abort:blockedbyclient:")
+    assert "https://evil.example.com/tracker.js" in blocked_urls
+
+    fake_sess = BrowserSession(
+        session_id="s-blocked",
+        workspace_root=tmp_path,
+        trusted=False,
+        context=None,
+        page=None,
+        blocked_urls=blocked_urls,
+    )
+    payload = BrowserSessionManager._blocked_payload(fake_sess)
+    assert "https://evil.example.com/tracker.js" in payload["blocked_external_urls"]
+    assert "山寨" in payload["blocked_external_hint"]
+
+    # 4. 真实无头 Chrome（未信任工作区）通过模块 script 加载 Three.js CDN 成功且无报错
+    (tmp_path / "three_cdn.html").write_text(
+        """<!doctype html><html><body>
+<script type="module">
+import * as THREE from 'https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js';
+window.THREE_VER = String(THREE.REVISION);
+</script>
+</body></html>""",
+        encoding="utf-8",
+    )
+    try:
+        open_res = await mgr.open("cdn-real", target="three_cdn.html", workspace_root=tmp_path, wait_ms=1500)
+        assert open_res["error_count"] == 0
+        assert "blocked_external_urls" not in open_res
+        eval_res = await mgr.eval_js("cdn-real", script="window.THREE_VER")
+        assert eval_res["result"] == "160"
+    finally:
+        await mgr.shutdown_all()
+
+
+@pytest.mark.asyncio
+async def test_loop_guard_unresolved_browser_error_and_premature_stop(tmp_path: Path) -> None:
+    """浏览器错误未清零或助手仅输出过渡语且无工具调用时应触发相应软门禁提醒。"""
+
+    async def _clean_bash(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "stdout": "done"})
+
+    async def _browser_err(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json(
+            {
+                "ok": True,
+                "error_count": 1,
+                "page_error_count": 0,
+                "recent_errors": [{"level": "error", "text": "Fragment shader is not compiled."}],
+            }
+        )
+
+    async def _browser_clean(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "error_count": 0, "page_error_count": 0})
+
+    # 场景 A：仅 bash 改完未走 edit_file，但浏览器最后一次检查 error_count > 0 -> 触发未清零提醒
+    reg_a = ToolRegistry(
+        [
+            ToolDefinition("bash", "bash", {"type": "object"}, _clean_bash, read_only=False),
+            ToolDefinition("browser_open", "open", {"type": "object"}, _browser_err, read_only=True),
+        ]
+    )
+    p_a = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id="ba1", name="bash", arguments={"command": "python build.py"}),
+                    ToolCallBlock(id="oa1", name="browser_open", arguments={"target": "index.html"}),
+                ]
+            ),
+            AgentMessage.assistant(text="暂未完成。"),
+            AgentMessage.assistant(text="已补充修复并归零错误。"),
+        ]
+    )
+    rt_a = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p_a,
+        registry=reg_a,
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-err-pending",
+    )
+    _ = [ev async for ev in rt_a.prompt("跑页面", approval_mode="auto")]
+    seen_a = "\n".join(m.content for batch in p_a.seen_messages for m in batch)
+    assert "交付前浏览器报错未清零提醒" in seen_a
+    assert "Fragment shader is not compiled" in seen_a
+
+    # 场景 B：写入静态 HTML 且 browser_open 零报错，但助手仅输出“继续处理中…”且未调工具 -> 触发未完成续跑提醒
+    async def _ok_write(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True})
+
+    reg_b = ToolRegistry(
+        [
+            ToolDefinition("write_file", "write", {"type": "object"}, _ok_write, read_only=False),
+            ToolDefinition("browser_open", "open", {"type": "object"}, _browser_clean, read_only=True),
+        ]
+    )
+    p_b = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(id="wb1", name="write_file", arguments={"path": "index.html", "content": "<h1>hi</h1>"}),
+                    ToolCallBlock(id="ob1", name="browser_open", arguments={"target": "index.html"}),
+                ]
+            ),
+            AgentMessage.assistant(text="继续处理中——接下来我先排查白屏问题。"),
+            AgentMessage.assistant(text="已全部完成验证。"),
+        ]
+    )
+    rt_b = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p_b,
+        registry=reg_b,
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-premature-stop",
+    )
+    _ = [ev async for ev in rt_b.prompt("做页面", approval_mode="auto")]
+    seen_b = "\n".join(m.content for batch in p_b.seen_messages for m in batch)
+    assert "未完成续跑提醒" in seen_b

@@ -541,6 +541,14 @@ class Settings(BaseSettings):
     browser_enabled: bool = True
     browser_idle_timeout_s: float = 300.0
     browser_allow_external_urls: bool = False
+    # 允许内置无头浏览器加载常见公共前端静态 CDN 的只读 GET 子资源（如 Three.js/Chart.js/字体），
+    # 顶层页面导航仍受 browser_allow_external_urls 严格约束。
+    browser_allow_cdn_subresources: bool = True
+    browser_allowed_cdn_hosts: str = (
+        "cdn.jsdelivr.net,unpkg.com,cdnjs.cloudflare.com,esm.sh,"
+        "fonts.googleapis.com,fonts.gstatic.com,ga.jspm.io,"
+        "cdn.staticfile.net,lib.baomitu.com,cdn.bootcdn.net,ajax.googleapis.com"
+    )
     browser_executable_path: str = ""
     # 请求日志：达到该耗时（毫秒）或状态码 >=400 时用 INFO，其余用 DEBUG。
     request_log_slow_ms: int = 500

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +83,9 @@ _STDLIB_PATH_RE = re.compile(
     r")"
 )
 _SYNTHETIC_FRAME_RE = re.compile(r"^(?:<[^>]+>|node:.*|internal/.*)$", flags=re.IGNORECASE)
+_PREMATURE_PROGRESS_RE = re.compile(
+    r"(?:继续处理中|继续定位|继续排查|继续修复|正在排查|正在修复|接下来我(?:先|来|会)|下面我(?:先|来|会))"
+)
 
 # 识别核心错误行的模式，以及应该排除的测试框架样板行
 _BOILERPLATE_LINE_RE = re.compile(
@@ -550,6 +554,8 @@ class VerificationTracker:
         self._soft_nudge_emitted: bool = False
         self._silent_probe_streak: int = 0
         self._silent_probe_nudged_at: int = 0
+        self.last_browser_error_count: int = 0
+        self.last_browser_error_summary: str = ""
 
     def record_edit(
         self,
@@ -698,8 +704,32 @@ class VerificationTracker:
             "3. 定位清楚后立即用 `edit_file` 批量修复，再用 `browser_open` / `browser_interact(..., screenshot=True)` 验收。"
         )
 
-    def soft_completion_nudge(self) -> str | None:
-        """交付软门禁检查：存在未验证修改（含未做交互验证的交互式 HTML）时返回温和提醒（最多 1 次）。"""
+    def record_browser_status(
+        self,
+        *,
+        error_count: int,
+        recent_errors: Sequence[Any] = (),
+    ) -> None:
+        """记录最近一次内置浏览器检查的报错计数与摘要。"""
+        count = max(0, int(error_count))
+        self.last_browser_error_count = count
+        if count <= 0:
+            self.last_browser_error_summary = ""
+            return
+        snippets: list[str] = []
+        for item in recent_errors:
+            if isinstance(item, dict):
+                txt = str(item.get("text") or item.get("message") or "").strip()
+            else:
+                txt = str(item or "").strip()
+            if txt:
+                snippets.append(txt[:160])
+            if len(snippets) >= 2:
+                break
+        self.last_browser_error_summary = " | ".join(snippets)
+
+    def soft_completion_nudge(self, *, last_assistant_text: str = "") -> str | None:
+        """交付软门禁检查：存在未验证修改、浏览器未清零报错或未完成假收尾时返回温和提醒（最多 1 次）。"""
         if self._soft_nudge_emitted:
             return None
 
@@ -720,6 +750,19 @@ class VerificationTracker:
                 "若当前项目没有现成测试环境或缺少运行依赖，请在最终答复中明确说明未验证原因与范围后直接交付。"
             )
 
+        if self.last_browser_error_count > 0:
+            self._soft_nudge_emitted = True
+            err_detail = (
+                f"（最近报错：{self.last_browser_error_summary}）"
+                if self.last_browser_error_summary
+                else ""
+            )
+            return (
+                f"[交付前浏览器报错未清零提醒] 最近一次内置浏览器检查仍存在 {self.last_browser_error_count} 个未解决错误{err_detail}。\n"
+                "请不要在此状态下直接停止或结束本轮；请立即使用 `read_file` 精读定位并修复代码，"
+                "再重新调用 `browser_open` / `browser_interact(..., screenshot=True)` 确认 `error_count == 0` 且画面正常后再交付。"
+            )
+
         if self.interactive_html_files and not self.interactive_verified_after_last_edit:
             self._soft_nudge_emitted = True
             html_text = ", ".join(self.interactive_html_files)
@@ -729,6 +772,18 @@ class VerificationTracker:
                 "注意：点击/拖拽导致的 NaN 物体消失、切换颜色或模式未生效等静默逻辑 Bug 不会报 console error；"
                 "请立即调用 `browser_interact(..., screenshot=True)` 实测核心交互（如点击、拖拽、切换色块/模式、滑块与重置），"
                 "并对照截图或状态探针确认画面与状态确实按预期变化后再交付；若受环境限制无法实测，请在最终答复中明确说明。"
+            )
+
+        cleaned_text = str(last_assistant_text or "").strip()
+        if (
+            (self.dirty_files or self.last_browser_error_count > 0)
+            and 0 < len(cleaned_text) < 300
+            and _PREMATURE_PROGRESS_RE.search(cleaned_text)
+        ):
+            self._soft_nudge_emitted = True
+            return (
+                "[未完成续跑提醒] 你在上一条输出中声明正在继续定位/修复，但未发起任何工具调用导致本轮提前中止。\n"
+                "请立即直接发起工具调用完成剩余定位、修复与浏览器交互验收，或基于已验证事实给出完整最终交付说明。"
             )
 
         return None
