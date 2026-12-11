@@ -2010,7 +2010,9 @@ def _parse_validated_edit_blocks(edits: Sequence[Mapping[str, object]]) -> list[
     return blocks
 
 
-def _splice_operations(bom: str, body: str, operations: list[tuple[int, int, str]], path: str) -> str:
+def _splice_operations(
+    bom: str, body: str, operations: list[tuple[int, int, str]], path: str
+) -> str:
     """按原文偏移升序拼接已校验互不重叠的替换片段。"""
     sorted_ops = sorted(operations, key=lambda operation: (operation[0], operation[1]))
     parts: list[str] = []
@@ -2135,11 +2137,7 @@ def apply_edits_best_effort(
             continue
 
         # 仅与已采纳块的区间检测重叠
-        overlap = any(
-            s1 < e2 and s2 < e1
-            for s1, e1, _ in block_ops
-            for s2, e2, _ in accepted_ops
-        )
+        overlap = any(s1 < e2 and s2 < e1 for s1, e1, _ in block_ops for s2, e2, _ in accepted_ops)
         if overlap:
             failed_blocks.append(
                 {
@@ -2154,7 +2152,9 @@ def apply_edits_best_effort(
 
         norm_old = _normalize_for_containment(old_str, strip_bom=False)
         norm_new = _normalize_for_containment(new_str, strip_bom=bool(bom))
-        cascade = bool(norm_old and any(norm_old in prev_new for prev_new in accepted_new_norms)) or bool(
+        cascade = bool(
+            norm_old and any(norm_old in prev_new for prev_new in accepted_new_norms)
+        ) or bool(
             norm_new and any(prev_old and prev_old in norm_new for prev_old in accepted_old_norms)
         )
         if cascade:

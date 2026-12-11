@@ -473,7 +473,11 @@ def test_user_skill_dir_link_allowed_while_project_dir_link_blocked(
     monkeypatch.setattr(
         skill_reg,
         "_is_link",
-        lambda p: True if Path(p).resolve() == target_md and Path(p).name == "SKILL.md" else real_is_link(p),
+        lambda p: (
+            True
+            if Path(p).resolve() == target_md and Path(p).name == "SKILL.md"
+            else real_is_link(p)
+        ),
     )
     skill_reg._SKILL_ROOTS_CACHE.clear()
     found_after = {skill.name: skill for skill in discover_skills(ws_root)}

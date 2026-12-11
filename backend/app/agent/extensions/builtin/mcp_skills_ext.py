@@ -160,9 +160,7 @@ async def _exec_list_skills(args: dict[str, Any], ctx: ExtensionContext) -> Tool
     query = str((args or {}).get("query") or "").strip().lower()
     if query:
         filtered = [
-            s
-            for s in skills
-            if query in s.name.lower() or query in (s.description or "").lower()
+            s for s in skills if query in s.name.lower() or query in (s.description or "").lower()
         ]
     else:
         filtered = list(skills)
@@ -221,7 +219,9 @@ async def _exec_read_skill(args: dict[str, Any], ctx: ExtensionContext) -> ToolE
         return ToolExecutionResult.error_json(f"path escapes skill directory: {exc}")
 
     if is_link(target):
-        return ToolExecutionResult.error_json(f"symlink is not allowed in skill directory: {rel_raw}")
+        return ToolExecutionResult.error_json(
+            f"symlink is not allowed in skill directory: {rel_raw}"
+        )
     if not target.exists():
         return ToolExecutionResult.error_json(f"skill file not found: {rel_raw}")
     if target.is_dir():
@@ -237,7 +237,9 @@ async def _exec_read_skill(args: dict[str, Any], ctx: ExtensionContext) -> ToolE
         return ToolExecutionResult.error_json(f"failed to read skill file {rel_raw}: {exc}")
 
     if is_binary_bytes(raw_bytes):
-        return ToolExecutionResult.error_json(f"binary skill file cannot be read as text: {rel_raw}")
+        return ToolExecutionResult.error_json(
+            f"binary skill file cannot be read as text: {rel_raw}"
+        )
 
     text = raw_bytes.decode("utf-8", errors="replace")
     rel_posix = target.relative_to(skill_dir).as_posix()
@@ -289,7 +291,10 @@ class MCPSkillsExtension(Extension):
                 parameters={
                     "type": "object",
                     "properties": {
-                        "name": {"type": "string", "description": "技能名称（来自技能索引或 list_skills）"},
+                        "name": {
+                            "type": "string",
+                            "description": "技能名称（来自技能索引或 list_skills）",
+                        },
                         "relative_path": {
                             "type": "string",
                             "description": "可选，技能目录内的相对路径，默认读取 SKILL.md",

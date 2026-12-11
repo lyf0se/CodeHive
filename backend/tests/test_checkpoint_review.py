@@ -96,7 +96,9 @@ def test_checkpoint_diff_non_git_and_partial_restore_with_redo(tmp_path: Path) -
     assert (tmp_path / "new.py").read_text(encoding="utf-8") == "created = True\n"
 
     # 整轮撤回 + Redo 闭环
-    restored_all, redo_all = checkpoint_service.restore_checkpoint_with_redo(tmp_path, conv_id, cp_id)
+    restored_all, redo_all = checkpoint_service.restore_checkpoint_with_redo(
+        tmp_path, conv_id, cp_id
+    )
     assert "app.py" in restored_all and "old.txt" in restored_all and "new.py" in restored_all
     assert redo_all and redo_all.startswith("cp-redo-")
     assert (tmp_path / "app.py").read_text(encoding="utf-8") == "line1\nline2\n"

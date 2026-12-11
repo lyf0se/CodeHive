@@ -885,9 +885,7 @@ async def prepare_chat(
 
     warnings = scan_untrusted(context)
     effective_terminal_shell = str(
-        getattr(payload, "terminal_shell", None)
-        or settings.default_terminal_shell
-        or "powershell"
+        getattr(payload, "terminal_shell", None) or settings.default_terminal_shell or "powershell"
     )
     runtime_env = _render_runtime_environment(
         root,

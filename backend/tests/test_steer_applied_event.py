@@ -204,9 +204,7 @@ async def test_chat_adapter_streams_steer_applied_sse_and_step(
     ]
 
     steer_sse = [payload for name, payload in events if name == "steer_applied"]
-    assert steer_sse == [
-        {"message_ids": ["u-steer-9"], "texts": ["请优先检查渲染错误"]}
-    ]
+    assert steer_sse == [{"message_ids": ["u-steer-9"], "texts": ["请优先检查渲染错误"]}]
     steer_steps = [
         payload
         for name, payload in events

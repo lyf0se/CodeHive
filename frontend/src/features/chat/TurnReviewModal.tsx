@@ -157,7 +157,7 @@ export function TurnReviewModal({
     return () => window.clearTimeout(timer);
   }, [confirmUndoAll]);
 
-  const files = diffData?.files ?? [];
+  const files = useMemo(() => diffData?.files ?? [], [diffData?.files]);
   const selectedFile: CheckpointDiffFile | undefined = useMemo(
     () => files.find((item) => item.path === selectedPath) ?? files[0],
     [files, selectedPath],

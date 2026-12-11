@@ -489,7 +489,10 @@ async def test_edit_file_best_effort_partial_apply_and_all_fail(tmp_path) -> Non
         {
             "path": "scene.js",
             "edits": [
-                {"old_string": "const b = 2;\nconst c = 30;", "new_string": "const b = 20;\nconst c = 300;"},
+                {
+                    "old_string": "const b = 2;\nconst c = 30;",
+                    "new_string": "const b = 20;\nconst c = 300;",
+                },
                 {"old_string": "const b = 2;", "new_string": "const b = 999;"},
                 {"old_string": "const d = 4;", "new_string": "const d = 40;"},
             ],

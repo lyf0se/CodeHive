@@ -411,14 +411,20 @@ async def test_stream_chat_events_preserves_answer_on_internal_followup_soft_gat
         return ToolExecutionResult.ok_json({"ok": True, "tests": []})
 
     registry = ToolRegistry(
-        [ToolDefinition("find_affected_tests", "find", {"type": "object"}, _echo_exec, read_only=True)]
+        [
+            ToolDefinition(
+                "find_affected_tests", "find", {"type": "object"}, _echo_exec, read_only=True
+            )
+        ]
     )
     provider = _MockBridgeProvider(
         [
             AgentMessage.assistant(text="第一轮已经写好的完整主回答。"),
             AgentMessage.assistant(
                 tool_calls=[
-                    ToolCallBlock(id="t1", name="find_affected_tests", arguments={"paths": ["index.html"]})
+                    ToolCallBlock(
+                        id="t1", name="find_affected_tests", arguments={"paths": ["index.html"]}
+                    )
                 ]
             ),
             AgentMessage.assistant(text="补充验证已完成。"),
@@ -438,7 +444,9 @@ async def test_stream_chat_events_preserves_answer_on_internal_followup_soft_gat
     events = [
         item async for item in stream_chat_events(prepared, runtime=runtime, provider=provider)
     ]
-    promote_texts = [p.get("text") for n, p in events if n == "part" and p.get("kind") == "promote_text"]
+    promote_texts = [
+        p.get("text") for n, p in events if n == "part" and p.get("kind") == "promote_text"
+    ]
     assert "第一轮已经写好的完整主回答。" in promote_texts
 
     saved_steps = captured_saved["steps"]

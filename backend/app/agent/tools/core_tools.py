@@ -672,9 +672,8 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     if res.isolation_reason:
         payload["isolation_reason"] = res.isolation_reason
     if not res.ok and not output_text:
-        payload["error"] = (
-            blocked_reason
-            or ("command timed out" if res.timed_out else f"command exited with code {res.returncode}")
+        payload["error"] = blocked_reason or (
+            "command timed out" if res.timed_out else f"command exited with code {res.returncode}"
         )
     elif blocked_reason and not output_text:
         payload["error"] = blocked_reason

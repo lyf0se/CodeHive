@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useLocaleStore } from "@/i18n";
-import { _consumeChatStreamResponse, api, type ChatStreamHandlers } from "@/lib/api";
+import { _consumeChatStreamResponse, api } from "@/lib/api";
 import { useApprovalMode } from "@/store/approvalMode";
 import { usePlanModeStore } from "@/store/planMode";
 import { QUEUE_STORAGE_KEY, queueKey } from "./chatQueue";

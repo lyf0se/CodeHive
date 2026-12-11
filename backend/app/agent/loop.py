@@ -887,9 +887,7 @@ async def run_agent_loop(
             if str((item.metadata or {}).get("message_id") or "").strip()
         )
         texts = tuple(
-            item.text_content().strip()[:200]
-            for item in steered
-            if item.text_content().strip()
+            item.text_content().strip()[:200] for item in steered if item.text_content().strip()
         )
         return SteerAppliedEvent(message_ids=msg_ids, texts=texts)
 

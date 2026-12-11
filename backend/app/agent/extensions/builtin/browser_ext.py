@@ -27,7 +27,11 @@ def _workspace_root(ctx: ExtensionContext) -> Path:
 
 
 def _trust_root(ctx: ExtensionContext) -> Path:
-    return Path(getattr(ctx, "workspace_root_origin", None) or ctx.workspace_root).expanduser().resolve()
+    return (
+        Path(getattr(ctx, "workspace_root_origin", None) or ctx.workspace_root)
+        .expanduser()
+        .resolve()
+    )
 
 
 async def _maybe_attach_screenshot(
@@ -48,7 +52,9 @@ async def _maybe_attach_screenshot(
     supports_vision = state.get("supports_vision", True) if isinstance(state, dict) else True
     if not supports_vision:
         res["image_omitted"] = True
-        res["note"] = "当前模型不支持图片输入，已仅返回页面状态与错误统计；请结合 browser_eval/browser_console 检查。"
+        res["note"] = (
+            "当前模型不支持图片输入，已仅返回页面状态与错误统计；请结合 browser_eval/browser_console 检查。"
+        )
         return ToolExecutionResult.ok_json(res)
 
     png_bytes, shot_meta = await get_browser_manager().screenshot(
@@ -77,7 +83,9 @@ async def _maybe_attach_screenshot(
 
 async def _exec_browser_open(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     if not settings.browser_enabled:
-        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+        return ToolExecutionResult.error_json(
+            "内置浏览器工具已在系统配置中禁用（browser_enabled=false）"
+        )
     target = str((args or {}).get("target") or "").strip()
     if not target:
         return ToolExecutionResult.error_json("target is required")
@@ -112,7 +120,9 @@ async def _exec_browser_screenshot(
     args: dict[str, Any], ctx: ExtensionContext
 ) -> ToolExecutionResult:
     if not settings.browser_enabled:
-        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+        return ToolExecutionResult.error_json(
+            "内置浏览器工具已在系统配置中禁用（browser_enabled=false）"
+        )
     try:
         png_bytes, meta = await get_browser_manager().screenshot(
             _session_key(ctx),
@@ -127,7 +137,9 @@ async def _exec_browser_screenshot(
     supports_vision = state.get("supports_vision", True) if isinstance(state, dict) else True
     if not supports_vision:
         meta["image_omitted"] = True
-        meta["note"] = "当前模型不支持图片输入，已仅返回页面状态与错误统计；请结合 browser_eval/browser_console 检查。"
+        meta["note"] = (
+            "当前模型不支持图片输入，已仅返回页面状态与错误统计；请结合 browser_eval/browser_console 检查。"
+        )
         return ToolExecutionResult.ok_json(meta)
 
     processed = process_image(png_bytes, name="browser_screenshot.png")
@@ -144,7 +156,9 @@ async def _exec_browser_screenshot(
 
 async def _exec_browser_console(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     if not settings.browser_enabled:
-        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+        return ToolExecutionResult.error_json(
+            "内置浏览器工具已在系统配置中禁用（browser_enabled=false）"
+        )
     try:
         res = await get_browser_manager().console(
             _session_key(ctx),
@@ -159,7 +173,9 @@ async def _exec_browser_console(args: dict[str, Any], ctx: ExtensionContext) -> 
 
 async def _exec_browser_eval(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     if not settings.browser_enabled:
-        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+        return ToolExecutionResult.error_json(
+            "内置浏览器工具已在系统配置中禁用（browser_enabled=false）"
+        )
     script = str((args or {}).get("script") or "").strip()
     if not script:
         return ToolExecutionResult.error_json("script is required")
@@ -174,9 +190,13 @@ async def _exec_browser_eval(args: dict[str, Any], ctx: ExtensionContext) -> Too
         return ToolExecutionResult.error_json(str(exc))
 
 
-async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
+async def _exec_browser_interact(
+    args: dict[str, Any], ctx: ExtensionContext
+) -> ToolExecutionResult:
     if not settings.browser_enabled:
-        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+        return ToolExecutionResult.error_json(
+            "内置浏览器工具已在系统配置中禁用（browser_enabled=false）"
+        )
     raw_args = args or {}
     session_key = _session_key(ctx)
     want_screenshot = bool(raw_args.get("screenshot", False))
@@ -206,7 +226,9 @@ async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) ->
 
         if not supports_vision and (want_screenshot or any_mid_shot):
             res["image_omitted"] = True
-            res["note"] = "当前模型不支持图片输入，已仅返回批量交互结果与错误统计；请结合 browser_eval/browser_console 检查。"
+            res["note"] = (
+                "当前模型不支持图片输入，已仅返回批量交互结果与错误统计；请结合 browser_eval/browser_console 检查。"
+            )
             return ToolExecutionResult.ok_json(res)
 
         if not raw_shots:
@@ -252,9 +274,15 @@ async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) ->
             selector=raw_args.get("selector"),
             x=raw_args.get("x"),
             y=raw_args.get("y"),
-            to_x=raw_args.get("to_x") if raw_args.get("to_x") is not None else raw_args.get("end_x"),
-            to_y=raw_args.get("to_y") if raw_args.get("to_y") is not None else raw_args.get("end_y"),
-            text=raw_args.get("text") if raw_args.get("text") is not None else raw_args.get("value"),
+            to_x=raw_args.get("to_x")
+            if raw_args.get("to_x") is not None
+            else raw_args.get("end_x"),
+            to_y=raw_args.get("to_y")
+            if raw_args.get("to_y") is not None
+            else raw_args.get("end_y"),
+            text=raw_args.get("text")
+            if raw_args.get("text") is not None
+            else raw_args.get("value"),
             key=raw_args.get("key"),
             delta_x=raw_args.get("delta_x"),
             delta_y=raw_args.get("delta_y"),
@@ -276,7 +304,9 @@ async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) ->
 
 async def _exec_browser_resize(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     if not settings.browser_enabled:
-        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+        return ToolExecutionResult.error_json(
+            "内置浏览器工具已在系统配置中禁用（browser_enabled=false）"
+        )
     session_key = _session_key(ctx)
     want_screenshot = bool((args or {}).get("screenshot", True))
     full_page = bool((args or {}).get("full_page", False))
@@ -303,7 +333,9 @@ async def _exec_browser_resize(args: dict[str, Any], ctx: ExtensionContext) -> T
 
 async def _exec_browser_close(_args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     if not settings.browser_enabled:
-        return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+        return ToolExecutionResult.error_json(
+            "内置浏览器工具已在系统配置中禁用（browser_enabled=false）"
+        )
     try:
         res = await get_browser_manager().close_session(_session_key(ctx))
         return ToolExecutionResult.ok_json(res)
@@ -344,7 +376,10 @@ class BrowserExtension(Extension):
                         "width": {"type": "integer", "description": "自定义视口宽度（200-3840）"},
                         "height": {"type": "integer", "description": "自定义视口高度（200-3840）"},
                         "wait_ms": {"type": "integer", "description": "加载后等待毫秒数，默认 300"},
-                        "timeout_ms": {"type": "integer", "description": "导航超时毫秒数，默认 15000"},
+                        "timeout_ms": {
+                            "type": "integer",
+                            "description": "导航超时毫秒数，默认 15000",
+                        },
                         "screenshot": {
                             "type": "boolean",
                             "description": "是否默认附带首屏截图，默认 true",
@@ -371,7 +406,10 @@ class BrowserExtension(Extension):
                 parameters={
                     "type": "object",
                     "properties": {
-                        "full_page": {"type": "boolean", "description": "是否整页长截图，默认 false"},
+                        "full_page": {
+                            "type": "boolean",
+                            "description": "是否整页长截图，默认 false",
+                        },
                         "region": {
                             "type": "object",
                             "description": "可选局部裁剪放大区域 {x, y, width, height}",
@@ -403,7 +441,10 @@ class BrowserExtension(Extension):
                             "description": "是否仅返回 error/warning，默认 false",
                         },
                         "limit": {"type": "integer", "description": "最多返回条数，默认 50"},
-                        "clear": {"type": "boolean", "description": "读取后是否清空缓冲区，默认 false"},
+                        "clear": {
+                            "type": "boolean",
+                            "description": "读取后是否清空缓冲区，默认 false",
+                        },
                     },
                 },
                 execute=_exec_browser_console,
@@ -423,7 +464,10 @@ class BrowserExtension(Extension):
                             "type": "string",
                             "description": "要执行的 JS 表达式或函数体（如 () => document.title）",
                         },
-                        "timeout_ms": {"type": "integer", "description": "执行超时毫秒数，默认 10000"},
+                        "timeout_ms": {
+                            "type": "integer",
+                            "description": "执行超时毫秒数，默认 10000",
+                        },
                     },
                     "required": ["script"],
                 },
@@ -445,7 +489,16 @@ class BrowserExtension(Extension):
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["click", "drag", "fill", "press", "hover", "select", "wheel", "wait"],
+                            "enum": [
+                                "click",
+                                "drag",
+                                "fill",
+                                "press",
+                                "hover",
+                                "select",
+                                "wheel",
+                                "wait",
+                            ],
                             "description": "单步交互动作类型；使用 actions 批量序列时可省略",
                         },
                         "actions": {
@@ -457,7 +510,16 @@ class BrowserExtension(Extension):
                                 "properties": {
                                     "action": {
                                         "type": "string",
-                                        "enum": ["click", "drag", "fill", "press", "hover", "select", "wheel", "wait"],
+                                        "enum": [
+                                            "click",
+                                            "drag",
+                                            "fill",
+                                            "press",
+                                            "hover",
+                                            "select",
+                                            "wheel",
+                                            "wait",
+                                        ],
                                     },
                                     "selector": {"type": "string"},
                                     "x": {"type": "number"},
@@ -484,9 +546,15 @@ class BrowserExtension(Extension):
                         "to_x": {"type": "number", "description": "drag 终点 X 坐标"},
                         "to_y": {"type": "number", "description": "drag 终点 Y 坐标"},
                         "text": {"type": "string", "description": "fill 或 select 的文本值"},
-                        "key": {"type": "string", "description": "press 的按键名（如 Enter、u、R）"},
+                        "key": {
+                            "type": "string",
+                            "description": "press 的按键名（如 Enter、u、R）",
+                        },
                         "delta_x": {"type": "number", "description": "wheel 水平滚动像素增量"},
-                        "delta_y": {"type": "number", "description": "wheel 垂直滚动/缩放像素增量（负值放大、正值缩小）"},
+                        "delta_y": {
+                            "type": "number",
+                            "description": "wheel 垂直滚动/缩放像素增量（负值放大、正值缩小）",
+                        },
                         "wait_ms": {"type": "integer", "description": "交互后等待毫秒数，默认 200"},
                         "steps": {"type": "integer", "description": "drag 平滑插值步数，默认 12"},
                         "screenshot": {
@@ -532,7 +600,10 @@ class BrowserExtension(Extension):
                         },
                         "width": {"type": "integer", "description": "自定义宽度（200-3840）"},
                         "height": {"type": "integer", "description": "自定义高度（200-3840）"},
-                        "wait_ms": {"type": "integer", "description": "调整后等待重绘毫秒数，默认 150"},
+                        "wait_ms": {
+                            "type": "integer",
+                            "description": "调整后等待重绘毫秒数，默认 150",
+                        },
                         "screenshot": {
                             "type": "boolean",
                             "description": "调整后是否默认附带截图，默认 true",

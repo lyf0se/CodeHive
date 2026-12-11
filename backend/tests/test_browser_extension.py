@@ -253,7 +253,7 @@ async def test_browser_extension_end_to_end_real_headless_chromium(tmp_path: Pat
         assert len(open_res.images) == 1
         assert open_res.images[0].mime_type == "image/png"
 
-        #显式传 screenshot=False 不附带截图
+        # 显式传 screenshot=False 不附带截图
         open_no_shot = await reg.get("browser_open").execute(  # type: ignore[union-attr]
             {"target": "demo.html", "screenshot": False},
             ctx,
@@ -401,7 +401,9 @@ async def test_loop_guard_requires_interactive_verification_for_interactive_html
     def _make_registry() -> ToolRegistry:
         return ToolRegistry(
             [
-                ToolDefinition("write_file", "write", {"type": "object"}, _ok_write, read_only=False),
+                ToolDefinition(
+                    "write_file", "write", {"type": "object"}, _ok_write, read_only=False
+                ),
                 ToolDefinition("edit_file", "edit", {"type": "object"}, _ok_edit, read_only=False),
                 ToolDefinition(
                     "browser_open", "open", {"type": "object"}, _clean_browser, read_only=True
@@ -507,7 +509,10 @@ async def test_loop_guard_requires_interactive_verification_for_interactive_html
                     ToolCallBlock(
                         id="ec",
                         name="edit_file",
-                        arguments={"path": "index.html", "new_text": interactive_html + "<!-- v2 -->"},
+                        arguments={
+                            "path": "index.html",
+                            "new_text": interactive_html + "<!-- v2 -->",
+                        },
                     ),
                     ToolCallBlock(id="oc", name="browser_open", arguments={"target": "index.html"}),
                 ]
@@ -593,8 +598,12 @@ async def test_loop_guard_silent_probe_spin_triggers_and_resets(tmp_path: Path) 
 
     reg = ToolRegistry(
         [
-            ToolDefinition("browser_eval", "eval", {"type": "object"}, _clean_probe, read_only=True),
-            ToolDefinition("browser_open", "open", {"type": "object"}, _clean_probe, read_only=True),
+            ToolDefinition(
+                "browser_eval", "eval", {"type": "object"}, _clean_probe, read_only=True
+            ),
+            ToolDefinition(
+                "browser_open", "open", {"type": "object"}, _clean_probe, read_only=True
+            ),
             ToolDefinition("read_file", "read", {"type": "object"}, _ok_read, read_only=True),
         ]
     )
@@ -623,7 +632,9 @@ async def test_loop_guard_silent_probe_spin_triggers_and_resets(tmp_path: Path) 
                 tool_calls=[ToolCallBlock(id="e5", name="browser_eval", arguments={"script": "5"})]
             ),
             AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id="r1", name="read_file", arguments={"path": "index.html"})]
+                tool_calls=[
+                    ToolCallBlock(id="r1", name="read_file", arguments={"path": "index.html"})
+                ]
             ),
             AgentMessage.assistant(
                 tool_calls=[ToolCallBlock(id="e6", name="browser_eval", arguments={"script": "6"})]
@@ -673,7 +684,9 @@ async def test_browser_cdn_subresource_allowlist_and_blocked_reporting(tmp_path:
     actions: list[str] = []
 
     class _FakeRequest:
-        def __init__(self, url: str, *, method: str = "GET", res_type: str = "script", nav: bool = False):
+        def __init__(
+            self, url: str, *, method: str = "GET", res_type: str = "script", nav: bool = False
+        ):
             self.url = url
             self.method = method
             self.resource_type = res_type
@@ -693,12 +706,18 @@ async def test_browser_cdn_subresource_allowlist_and_blocked_reporting(tmp_path:
             actions.append(f"abort:{reason}:{self.request.url}")
 
     # 1. 白名单 GET script（非导航，即使未信任工作区）-> 放行
-    await handler(_FakeRoute(_FakeRequest("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js")))
+    await handler(
+        _FakeRoute(_FakeRequest("https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"))
+    )
     assert actions[-1].startswith("continue:")
 
     # 2. 白名单域名但 POST 或导航请求 -> 拦截并记录
     await handler(_FakeRoute(_FakeRequest("https://cdn.jsdelivr.net/api", method="POST")))
-    await handler(_FakeRoute(_FakeRequest("https://cdn.jsdelivr.net/page.html", res_type="document", nav=True)))
+    await handler(
+        _FakeRoute(
+            _FakeRequest("https://cdn.jsdelivr.net/page.html", res_type="document", nav=True)
+        )
+    )
     assert len(blocked_urls) == 2
 
     # 3. 非白名单外域脚本 -> 拦截并透传 blocked_external_urls + 提示
@@ -729,7 +748,9 @@ window.THREE_VER = String(THREE.REVISION);
         encoding="utf-8",
     )
     try:
-        open_res = await mgr.open("cdn-real", target="three_cdn.html", workspace_root=tmp_path, wait_ms=1500)
+        open_res = await mgr.open(
+            "cdn-real", target="three_cdn.html", workspace_root=tmp_path, wait_ms=1500
+        )
         assert open_res["error_count"] == 0
         assert "blocked_external_urls" not in open_res
         eval_res = await mgr.eval_js("cdn-real", script="window.THREE_VER")
@@ -762,7 +783,9 @@ async def test_loop_guard_unresolved_browser_error_and_premature_stop(tmp_path: 
     reg_a = ToolRegistry(
         [
             ToolDefinition("bash", "bash", {"type": "object"}, _clean_bash, read_only=False),
-            ToolDefinition("browser_open", "open", {"type": "object"}, _browser_err, read_only=True),
+            ToolDefinition(
+                "browser_open", "open", {"type": "object"}, _browser_err, read_only=True
+            ),
         ]
     )
     p_a = _ScriptedProvider(
@@ -770,7 +793,9 @@ async def test_loop_guard_unresolved_browser_error_and_premature_stop(tmp_path: 
             AgentMessage.assistant(
                 tool_calls=[
                     ToolCallBlock(id="ba1", name="bash", arguments={"command": "python build.py"}),
-                    ToolCallBlock(id="oa1", name="browser_open", arguments={"target": "index.html"}),
+                    ToolCallBlock(
+                        id="oa1", name="browser_open", arguments={"target": "index.html"}
+                    ),
                 ]
             ),
             AgentMessage.assistant(text="暂未完成。"),
@@ -796,15 +821,23 @@ async def test_loop_guard_unresolved_browser_error_and_premature_stop(tmp_path: 
     reg_b = ToolRegistry(
         [
             ToolDefinition("write_file", "write", {"type": "object"}, _ok_write, read_only=False),
-            ToolDefinition("browser_open", "open", {"type": "object"}, _browser_clean, read_only=True),
+            ToolDefinition(
+                "browser_open", "open", {"type": "object"}, _browser_clean, read_only=True
+            ),
         ]
     )
     p_b = _ScriptedProvider(
         [
             AgentMessage.assistant(
                 tool_calls=[
-                    ToolCallBlock(id="wb1", name="write_file", arguments={"path": "index.html", "content": "<h1>hi</h1>"}),
-                    ToolCallBlock(id="ob1", name="browser_open", arguments={"target": "index.html"}),
+                    ToolCallBlock(
+                        id="wb1",
+                        name="write_file",
+                        arguments={"path": "index.html", "content": "<h1>hi</h1>"},
+                    ),
+                    ToolCallBlock(
+                        id="ob1", name="browser_open", arguments={"target": "index.html"}
+                    ),
                 ]
             ),
             AgentMessage.assistant(text="继续处理中——接下来我先排查白屏问题。"),
@@ -875,7 +908,13 @@ async def test_browser_interact_batch_actions_and_wheel(tmp_path: Path) -> None:
             {
                 "actions": [
                     {"action": "click", "selector": "#go", "wait_ms": 20, "screenshot": True},
-                    {"action": "wheel", "selector": "#box", "delta_y": -120, "wait_ms": 20, "screenshot": True},
+                    {
+                        "action": "wheel",
+                        "selector": "#box",
+                        "delta_y": -120,
+                        "wait_ms": 20,
+                        "screenshot": True,
+                    },
                     {"action": "press", "key": "u", "wait_ms": 20, "screenshot": True},
                     {"action": "wait", "wait_ms": 20},
                 ],

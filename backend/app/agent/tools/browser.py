@@ -809,9 +809,15 @@ class BrowserSessionManager:
                     raise ValueError(f"actions[{idx}] must be an object")
                 step_wait = int(item.get("wait_ms") if item.get("wait_ms") is not None else 200)
                 step_steps = int(item.get("steps") or 12)
-                resolved_to_x = item.get("to_x") if item.get("to_x") is not None else item.get("end_x")
-                resolved_to_y = item.get("to_y") if item.get("to_y") is not None else item.get("end_y")
-                resolved_text = item.get("text") if item.get("text") is not None else item.get("value")
+                resolved_to_x = (
+                    item.get("to_x") if item.get("to_x") is not None else item.get("end_x")
+                )
+                resolved_to_y = (
+                    item.get("to_y") if item.get("to_y") is not None else item.get("end_y")
+                )
+                resolved_text = (
+                    item.get("text") if item.get("text") is not None else item.get("value")
+                )
                 summary = await self._perform_single_action(
                     page,
                     action=str(item.get("action") or ""),
@@ -831,7 +837,9 @@ class BrowserSessionManager:
                 if bool(item.get("screenshot")) and len(screenshots) < mid_budget:
                     shot_kwargs = self._build_screenshot_kwargs(
                         full_page=full_page,
-                        region=item.get("region") if isinstance(item.get("region"), dict) else region,
+                        region=item.get("region")
+                        if isinstance(item.get("region"), dict)
+                        else region,
                     )
                     png_bytes = await page.screenshot(**shot_kwargs)
                     shot_name = f"interact_step_{idx}.png"

@@ -608,9 +608,7 @@ def convert_to_llm(
             if msg_out.role == "tool" and msg_out.tool_images
         )
         fold_count = (
-            0
-            if total_tool_images < 2 * batch
-            else ((total_tool_images // batch) - 1) * batch
+            0 if total_tool_images < 2 * batch else ((total_tool_images // batch) - 1) * batch
         )
         if fold_count > 0:
             fold_left = fold_count

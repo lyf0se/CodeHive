@@ -86,7 +86,9 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "browser_open": (
         "在后台无头浏览器中打开工作区 HTML 文件或受信任本地 URL。",
-        ("前端/HTML 页面改完后可用 browser_open（默认已附带首屏截图与控制台错误计数），无需每次紧跟单独调用 browser_screenshot。",),
+        (
+            "前端/HTML 页面改完后可用 browser_open（默认已附带首屏截图与控制台错误计数），无需每次紧跟单独调用 browser_screenshot。",
+        ),
     ),
     "browser_screenshot": (
         "对当前无头浏览器页面截图并直接返回多模态图片（支持 region 局部放大）。",
@@ -96,7 +98,9 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
     "browser_eval": ("在当前无头页面上下文执行 JS 探针并返回 JSON 结果。", ()),
     "browser_interact": (
         "对当前无头页面执行单步或批量点击、拖拽、滚轮缩放、输入、按键等真实交互。",
-        ("多步链路优先传 actions=[...] 一次完成并加 screenshot=true，避免 1 步 1 轮消耗预算；不得仅凭 DOM 文案替代终态视觉截图核对。",),
+        (
+            "多步链路优先传 actions=[...] 一次完成并加 screenshot=true，避免 1 步 1 轮消耗预算；不得仅凭 DOM 文案替代终态视觉截图核对。",
+        ),
     ),
     "browser_resize": (
         "切换无头页面视口尺寸（desktop/mobile 或自定义宽高）验证响应式布局。",

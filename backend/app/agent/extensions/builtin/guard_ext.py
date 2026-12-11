@@ -86,7 +86,11 @@ def _load_session_read_records(session_id: str, workspace_root: Path | str | Non
         return
     with _READ_LOCK:
         for rel_path, mtime_val in raw.items():
-            if isinstance(rel_path, str) and isinstance(mtime_val, int) and not isinstance(mtime_val, bool):
+            if (
+                isinstance(rel_path, str)
+                and isinstance(mtime_val, int)
+                and not isinstance(mtime_val, bool)
+            ):
                 key = (sid, _norm_rel(rel_path))
                 _SESSION_READ_RECORDS.setdefault(key, mtime_val)
         _SESSION_RECORD_FILES.setdefault(sid, set()).add(snap_path)
@@ -100,14 +104,14 @@ def _persist_session_read_records(session_id: str, workspace_root: Path | str | 
     snap_path = _read_records_file(workspace_root, sid)
     with _READ_LOCK:
         payload = {
-            rel: mtime
-            for (rec_sid, rel), mtime in _SESSION_READ_RECORDS.items()
-            if rec_sid == sid
+            rel: mtime for (rec_sid, rel), mtime in _SESSION_READ_RECORDS.items() if rec_sid == sid
         }
         _SESSION_RECORD_FILES.setdefault(sid, set()).add(snap_path)
     try:
         snap_path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = snap_path.with_name(f".{snap_path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp_path = snap_path.with_name(
+            f".{snap_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
         tmp_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp_path, snap_path)
     except OSError:
