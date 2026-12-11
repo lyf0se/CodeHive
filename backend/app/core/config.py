@@ -564,7 +564,7 @@ class Settings(BaseSettings):
     # Agent 工具循环与子代理轮次上限。
     # 工具循环轮数：一轮 = 模型一次工具调用回合。60 轮用于支撑复杂多步探查、修复与浏览器交互验收闭环。
     agent_max_tool_rounds: int = 60
-    # 工具结果历史截图在模型上下文中最多保留最近 N 张原图，更早截图折叠为文本占位以防长会话多图膨胀；<=0 表示不限制。
+    # 工具结果历史截图按批阶梯折叠粒度 N：累计达到 2N 张时折叠最早 N 张，常态保留 [N, 2N-1] 张以稳定 Prompt Cache 前缀；<=0 表示不限制。
     agent_max_retained_tool_images: int = 3
     agent_subagent_rounds: int = 4
     # Prompt Cache 生命周期管理（审计 #26）：会话级 TTL 预热开关与最小预期节省

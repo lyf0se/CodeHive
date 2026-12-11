@@ -621,6 +621,115 @@ class BrowserSessionManager:
                 "recent_errors": recent,
             }
 
+    async def _perform_single_action(
+        self,
+        page: Any,
+        *,
+        action: str,
+        selector: str | None = None,
+        x: float | None = None,
+        y: float | None = None,
+        to_x: float | None = None,
+        to_y: float | None = None,
+        text: str | None = None,
+        key: str | None = None,
+        delta_x: float | None = None,
+        delta_y: float | None = None,
+        wait_ms: int = 200,
+        steps: int = 12,
+    ) -> dict[str, Any]:
+        """在指定 page 上执行单个真实交互动作（含新增的 wheel 滚轮）。"""
+        act = str(action or "").strip().lower()
+        if not act:
+            raise ValueError("action is required")
+
+        summary: dict[str, Any] = {"action": act}
+        if act == "click":
+            if selector:
+                await page.locator(selector).first.click(timeout=10000)
+            elif x is not None and y is not None:
+                await page.mouse.click(float(x), float(y))
+            else:
+                raise ValueError("click requires selector or (x, y)")
+        elif act == "hover":
+            if selector:
+                await page.locator(selector).first.hover(timeout=10000)
+            elif x is not None and y is not None:
+                await page.mouse.move(float(x), float(y))
+            else:
+                raise ValueError("hover requires selector or (x, y)")
+        elif act == "drag":
+            if to_x is None or to_y is None:
+                raise ValueError("drag requires to_x and to_y")
+            start_x, start_y = x, y
+            if (start_x is None or start_y is None) and selector:
+                box = await page.locator(selector).first.bounding_box(timeout=10000)
+                if not box:
+                    raise ValueError(f"cannot locate bounding box for selector: {selector}")
+                start_x = float(box["x"] + box["width"] / 2.0)
+                start_y = float(box["y"] + box["height"] / 2.0)
+            if start_x is None or start_y is None:
+                raise ValueError("drag requires (x, y) or selector")
+            await page.mouse.move(float(start_x), float(start_y))
+            await page.mouse.down()
+            await page.mouse.move(float(to_x), float(to_y), steps=max(2, min(int(steps), 60)))
+            await page.mouse.up()
+        elif act == "fill":
+            if not selector:
+                raise ValueError("fill requires selector")
+            await page.locator(selector).first.fill(str(text or ""), timeout=10000)
+        elif act == "select":
+            if not selector:
+                raise ValueError("select requires selector")
+            await page.locator(selector).first.select_option(str(text or ""), timeout=10000)
+        elif act == "press":
+            if not key:
+                raise ValueError("press requires key")
+            if selector:
+                await page.locator(selector).first.press(str(key), timeout=10000)
+            else:
+                await page.keyboard.press(str(key))
+        elif act == "wheel":
+            if selector:
+                box = await page.locator(selector).first.bounding_box(timeout=10000)
+                if not box:
+                    raise ValueError(f"cannot locate bounding box for selector: {selector}")
+                await page.mouse.move(
+                    float(box["x"] + box["width"] / 2.0),
+                    float(box["y"] + box["height"] / 2.0),
+                )
+            elif x is not None and y is not None:
+                await page.mouse.move(float(x), float(y))
+            dx = float(delta_x or 0.0)
+            dy = float(delta_y or 0.0)
+            await page.mouse.wheel(dx, dy)
+            summary["delta_x"] = dx
+            summary["delta_y"] = dy
+        elif act == "wait":
+            pass
+        else:
+            raise ValueError(f"unsupported interact action: {act}")
+
+        if wait_ms > 0:
+            await page.wait_for_timeout(min(int(wait_ms), 15000))
+        return summary
+
+    @staticmethod
+    def _build_screenshot_kwargs(
+        *,
+        full_page: bool = False,
+        region: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {"type": "png", "full_page": bool(full_page)}
+        if isinstance(region, dict):
+            rx = max(0.0, float(region.get("x", 0)))
+            ry = max(0.0, float(region.get("y", 0)))
+            rw = max(1.0, float(region.get("width", 200)))
+            rh = max(1.0, float(region.get("height", 200)))
+            kwargs["clip"] = {"x": rx, "y": ry, "width": rw, "height": rh}
+            kwargs["full_page"] = False
+        return kwargs
+
     async def interact(
         self,
         session_id: str,
@@ -633,74 +742,36 @@ class BrowserSessionManager:
         to_y: float | None = None,
         text: str | None = None,
         key: str | None = None,
+        delta_x: float | None = None,
+        delta_y: float | None = None,
         wait_ms: int = 200,
         steps: int = 12,
     ) -> dict[str, Any]:
-        """在当前页面执行真实交互动作（click/drag/fill/press/hover/select/wait）。"""
-        act = str(action or "").strip().lower()
-        if not act:
-            raise ValueError("action is required")
+        """在当前页面执行真实交互动作（click/drag/fill/press/hover/select/wheel/wait）。"""
         sess = await self._require_session(session_id)
         async with sess.lock:
             page = sess.page
-            if act == "click":
-                if selector:
-                    await page.locator(selector).first.click(timeout=10000)
-                elif x is not None and y is not None:
-                    await page.mouse.click(float(x), float(y))
-                else:
-                    raise ValueError("click requires selector or (x, y)")
-            elif act == "hover":
-                if selector:
-                    await page.locator(selector).first.hover(timeout=10000)
-                elif x is not None and y is not None:
-                    await page.mouse.move(float(x), float(y))
-                else:
-                    raise ValueError("hover requires selector or (x, y)")
-            elif act == "drag":
-                if to_x is None or to_y is None:
-                    raise ValueError("drag requires to_x and to_y")
-                start_x, start_y = x, y
-                if (start_x is None or start_y is None) and selector:
-                    box = await page.locator(selector).first.bounding_box(timeout=10000)
-                    if not box:
-                        raise ValueError(f"cannot locate bounding box for selector: {selector}")
-                    start_x = float(box["x"] + box["width"] / 2.0)
-                    start_y = float(box["y"] + box["height"] / 2.0)
-                if start_x is None or start_y is None:
-                    raise ValueError("drag requires (x, y) or selector")
-                await page.mouse.move(float(start_x), float(start_y))
-                await page.mouse.down()
-                await page.mouse.move(float(to_x), float(to_y), steps=max(2, min(int(steps), 60)))
-                await page.mouse.up()
-            elif act == "fill":
-                if not selector:
-                    raise ValueError("fill requires selector")
-                await page.locator(selector).first.fill(str(text or ""), timeout=10000)
-            elif act == "select":
-                if not selector:
-                    raise ValueError("select requires selector")
-                await page.locator(selector).first.select_option(str(text or ""), timeout=10000)
-            elif act == "press":
-                if not key:
-                    raise ValueError("press requires key")
-                if selector:
-                    await page.locator(selector).first.press(str(key), timeout=10000)
-                else:
-                    await page.keyboard.press(str(key))
-            elif act == "wait":
-                pass
-            else:
-                raise ValueError(f"unsupported interact action: {act}")
-
-            if wait_ms > 0:
-                await page.wait_for_timeout(min(int(wait_ms), 15000))
+            summary = await self._perform_single_action(
+                page,
+                action=action,
+                selector=selector,
+                x=x,
+                y=y,
+                to_x=to_x,
+                to_y=to_y,
+                text=text,
+                key=key,
+                delta_x=delta_x,
+                delta_y=delta_y,
+                wait_ms=wait_ms,
+                steps=steps,
+            )
             sess.current_url = str(page.url or sess.current_url)
             sess.last_used = time.monotonic()
             c_err_cnt, p_err_cnt, recent = self._error_summary(sess)
             return {
                 "ok": True,
-                "action": act,
+                **summary,
                 "url": sess.current_url,
                 "console_error_count": c_err_cnt,
                 "page_error_count": p_err_cnt,
@@ -708,6 +779,86 @@ class BrowserSessionManager:
                 "recent_errors": recent,
                 **self._blocked_payload(sess),
             }
+
+    async def interact_batch(
+        self,
+        session_id: str,
+        *,
+        actions: list[dict[str, Any]],
+        capture_final_screenshot: bool = False,
+        full_page: bool = False,
+        region: dict[str, Any] | None = None,
+        max_actions: int = 15,
+        max_screenshots: int = 2,
+    ) -> tuple[dict[str, Any], list[tuple[str, bytes]]]:
+        """在单次工具调用内按序执行一组真实交互动作，并受限收集最多 2 张关键状态截图。"""
+        if not isinstance(actions, list) or not actions:
+            raise ValueError("actions must be a non-empty list")
+        if len(actions) > max_actions:
+            raise ValueError(f"actions length {len(actions)} exceeds limit {max_actions}")
+
+        sess = await self._require_session(session_id)
+        async with sess.lock:
+            page = sess.page
+            step_summaries: list[dict[str, Any]] = []
+            screenshots: list[tuple[str, bytes]] = []
+            mid_budget = max(0, max_screenshots - (1 if capture_final_screenshot else 0))
+
+            for idx, item in enumerate(actions):
+                if not isinstance(item, dict):
+                    raise ValueError(f"actions[{idx}] must be an object")
+                step_wait = int(item.get("wait_ms") if item.get("wait_ms") is not None else 200)
+                step_steps = int(item.get("steps") or 12)
+                resolved_to_x = item.get("to_x") if item.get("to_x") is not None else item.get("end_x")
+                resolved_to_y = item.get("to_y") if item.get("to_y") is not None else item.get("end_y")
+                resolved_text = item.get("text") if item.get("text") is not None else item.get("value")
+                summary = await self._perform_single_action(
+                    page,
+                    action=str(item.get("action") or ""),
+                    selector=item.get("selector"),
+                    x=item.get("x"),
+                    y=item.get("y"),
+                    to_x=resolved_to_x,
+                    to_y=resolved_to_y,
+                    text=resolved_text,
+                    key=item.get("key"),
+                    delta_x=item.get("delta_x"),
+                    delta_y=item.get("delta_y"),
+                    wait_ms=step_wait,
+                    steps=step_steps,
+                )
+                step_record: dict[str, Any] = {"index": idx, **summary}
+                if bool(item.get("screenshot")) and len(screenshots) < mid_budget:
+                    shot_kwargs = self._build_screenshot_kwargs(
+                        full_page=full_page,
+                        region=item.get("region") if isinstance(item.get("region"), dict) else region,
+                    )
+                    png_bytes = await page.screenshot(**shot_kwargs)
+                    shot_name = f"interact_step_{idx}.png"
+                    screenshots.append((shot_name, png_bytes))
+                    step_record["screenshot"] = shot_name
+                step_summaries.append(step_record)
+
+            if capture_final_screenshot and len(screenshots) < max_screenshots:
+                shot_kwargs = self._build_screenshot_kwargs(full_page=full_page, region=region)
+                png_bytes = await page.screenshot(**shot_kwargs)
+                screenshots.append(("interact_final.png", png_bytes))
+
+            sess.current_url = str(page.url or sess.current_url)
+            sess.last_used = time.monotonic()
+            c_err_cnt, p_err_cnt, recent = self._error_summary(sess)
+            payload = {
+                "ok": True,
+                "actions_count": len(step_summaries),
+                "steps": step_summaries,
+                "url": sess.current_url,
+                "console_error_count": c_err_cnt,
+                "page_error_count": p_err_cnt,
+                "error_count": c_err_cnt + p_err_cnt,
+                "recent_errors": recent,
+                **self._blocked_payload(sess),
+            }
+            return payload, screenshots
 
     async def resize(
         self,

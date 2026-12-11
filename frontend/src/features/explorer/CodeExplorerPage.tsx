@@ -16,6 +16,7 @@ import {
   Save,
   Send,
   Smartphone,
+  Square,
   Terminal,
   Trash2,
   X,
@@ -131,7 +132,7 @@ export default function CodeExplorerPage() {
   const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null);
   const [imageLoadError, setImageLoadError] = useState(false);
   const [svgBlobUrl, setSvgBlobUrl] = useState<string | null>(null);
-  const [htmlViewport, setHtmlViewport] = useState<"desktop" | "mobile">("desktop");
+  const [htmlViewport, setHtmlViewport] = useState<"desktop" | "square" | "mobile">("desktop");
   const [htmlRev, setHtmlRev] = useState(0);
 
   useEffect(() => {
@@ -580,6 +581,21 @@ export default function CodeExplorerPage() {
                     >
                       <Monitor className="h-3 w-3" />
                       <span>{t("ex.htmlDesktop")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="html-viewport-square"
+                      aria-pressed={htmlViewport === "square"}
+                      onClick={() => setHtmlViewport("square")}
+                      className={cn(
+                        "inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 transition-colors duration-150",
+                        htmlViewport === "square"
+                          ? "bg-[var(--surface-active)] text-slate-100"
+                          : "text-slate-500 hover:text-slate-300",
+                      )}
+                    >
+                      <Square className="h-3 w-3" />
+                      <span>{t("ex.htmlSquare")}</span>
                     </button>
                     <button
                       type="button"
@@ -1068,7 +1084,9 @@ export default function CodeExplorerPage() {
                 "bg-white transition-all duration-150",
                 htmlViewport === "mobile"
                   ? "h-full w-[390px] max-w-full rounded-xl border border-line-strong shadow-[var(--shadow-panel)]"
-                  : "h-full w-full rounded-md border border-line",
+                  : htmlViewport === "square"
+                    ? "aspect-square h-full max-h-full max-w-full rounded-xl border border-line-strong shadow-[var(--shadow-panel)]"
+                    : "h-full w-full rounded-md border border-line",
               )}
             />
           </div>

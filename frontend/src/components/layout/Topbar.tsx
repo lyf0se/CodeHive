@@ -219,6 +219,22 @@ export function Topbar({
           <Search className="h-3.5 w-3.5" />
         </button>
 
+        {current && workspaceUntrusted ? (
+          <button
+            type="button"
+            data-testid="topbar-quick-trust"
+            disabled={grantExecTrust.isPending}
+            onClick={() => grantExecTrust.mutate()}
+            title={t("sandbox.untrustedWorkspaceDesc")}
+            className="hidden h-7 cursor-pointer items-center gap-1 rounded-md border border-amber/40 bg-amber/15 px-2 text-micro font-medium text-amber transition-colors duration-150 hover:bg-amber/25 disabled:cursor-not-allowed disabled:opacity-60 sm:inline-flex"
+          >
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              {grantExecTrust.isPending ? t("sandbox.grantingTrust") : t("sandbox.quickTrust")}
+            </span>
+          </button>
+        ) : null}
+
         {sandbox.data ? (
           <div ref={sandboxPopoverRef} className="relative hidden md:block">
             <button

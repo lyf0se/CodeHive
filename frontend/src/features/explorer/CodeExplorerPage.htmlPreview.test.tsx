@@ -103,6 +103,12 @@ describe("CodeExplorerPage HTML 实时预览", () => {
     expect(sandboxAttr).not.toContain("allow-same-origin");
     expect(iframe).toHaveClass("w-full");
 
+    // 切换到 1:1 方框视口
+    await user.click(screen.getByTestId("html-viewport-square"));
+    await waitFor(() => {
+      expect(screen.getByTestId("html-preview-iframe")).toHaveClass("aspect-square");
+    });
+
     // 切换到移动端 390px 视口
     await user.click(screen.getByTestId("html-viewport-mobile"));
     await waitFor(() => {

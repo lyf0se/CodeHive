@@ -95,8 +95,8 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
     "browser_console": ("读取当前页面的控制台输出与未捕获 pageerror 异常。", ()),
     "browser_eval": ("在当前无头页面上下文执行 JS 探针并返回 JSON 结果。", ()),
     "browser_interact": (
-        "对当前无头页面执行点击、拖拽、输入、按键等真实交互。",
-        ("支持 screenshot=true 在点击/拖拽/切色后直接回传截图，用于实测交互与排除静默逻辑 Bug。",),
+        "对当前无头页面执行单步或批量点击、拖拽、滚轮缩放、输入、按键等真实交互。",
+        ("多步链路优先传 actions=[...] 一次完成并加 screenshot=true，避免 1 步 1 轮消耗预算；不得仅凭 DOM 文案替代终态视觉截图核对。",),
     ),
     "browser_resize": (
         "切换无头页面视口尺寸（desktop/mobile 或自定义宽高）验证响应式布局。",

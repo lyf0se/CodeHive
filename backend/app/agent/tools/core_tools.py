@@ -427,7 +427,13 @@ async def _exec_edit_file(args: dict[str, Any], ctx: Any) -> ToolExecutionResult
                 else:
                     after = apply_edits(before, edit_blocks, path=rel)
             except (EditMatchError, ValueError) as exc:
-                return ToolExecutionResult.error_json(str(exc))
+                msg = str(exc)
+                if multi_block and not best_effort:
+                    msg += (
+                        "\n提示：当前为多块原子编辑，任一块失配会整批回滚；"
+                        "如希望先应用其余命中块并仅返修失败块，可传入 best_effort=true。"
+                    )
+                return ToolExecutionResult.error_json(msg)
             # 多块合并后整体体积仍需守住 5 MiB 上限，避免逐块校验通过但结果超限
             if len(after.encode("utf-8")) > 5 * 1024 * 1024:
                 return ToolExecutionResult.error_json(
@@ -502,11 +508,33 @@ def _build_bash_failure_hint(
     """在命令失败时生成面向模型的环境纠偏提示，减少跨平台与沙箱试错。"""
     lower = output_text.lower()
     if sandbox_mode == "docker" and isolation_reason == "untrusted_workspace":
-        if returncode == 127 or "not found" in lower or "syntax error" in lower:
+        if (
+            returncode == 127
+            or "not found" in lower
+            or "syntax error" in lower
+            or "no such file or directory" in lower
+        ):
             return (
                 "当前工作区未信任，命令运行在离线 Linux Docker 容器（sh）中，"
-                "无法访问宿主机 CLI/浏览器与外网；如需宿主机能力，请提示用户先开启「信任工作区」。"
+                "无法访问宿主机 CLI/浏览器与外网；如需宿主机能力，请提示用户先点击顶栏「信任工作区」。"
             )
+        if (
+            "temporary failure in name resolution" in lower
+            or "name or service not known" in lower
+            or "could not resolve host" in lower
+            or "network is unreachable" in lower
+            or "connection refused" in lower
+            or "urlopen error" in lower
+            or "failed to establish a new connection" in lower
+        ):
+            return (
+                "当前工作区未信任，Docker 容器处于断网隔离状态，无法访问外网或在线下载依赖；"
+                "前端页面/CDN 验证请改用 `browser_open`，如需联网环境请让用户在顶栏开启「信任工作区」。"
+            )
+        return (
+            "当前命令在未信任工作区的离线 Linux Docker 容器（sh）中执行失败；"
+            "请勿重复尝试宿主机工具或外网请求，如需宿主机环境可请用户在顶栏点击「信任工作区」。"
+        )
     if _is_windows() and not container_linux:
         if (
             "parsererror" in lower
@@ -606,15 +634,20 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     try:
         res = await svc.execute(req)
     except SandboxUnavailableError as exc:
+        extra: dict[str, Any] = {"error_code": "sandbox_unavailable", "isolation_required": True}
+        if "untrusted_workspace" in str(exc):
+            extra["hint"] = (
+                "当前工作区未信任且 Docker 不可用；请启动 Docker 或让用户在顶栏点击「信任工作区」后再重试。"
+            )
         return ToolExecutionResult.error_json(
             f"command execution failed: {exc}",
-            extra={"error_code": "sandbox_unavailable", "isolation_required": True},
+            extra=extra,
         )
     stdout_text = redact_secrets(res.stdout or "")
     stderr_text = redact_secrets(res.stderr or "")
     combined_raw = "\n".join(part for part in (res.stdout, res.stderr) if part)
     output_text = redact_secrets(combined_raw)
-    blocked_reason = res.warning or res.isolation_reason or ""
+    blocked_reason = res.warning or ""
     sandbox_mode = getattr(res, "sandbox_mode", None) or (
         "docker" if res.enforcement == Enforcement.FULL else "subprocess"
     )
@@ -638,7 +671,12 @@ async def _exec_bash(args: dict[str, Any], ctx: Any) -> ToolExecutionResult:
     }
     if res.isolation_reason:
         payload["isolation_reason"] = res.isolation_reason
-    if blocked_reason and not output_text:
+    if not res.ok and not output_text:
+        payload["error"] = (
+            blocked_reason
+            or ("command timed out" if res.timed_out else f"command exited with code {res.returncode}")
+        )
+    elif blocked_reason and not output_text:
         payload["error"] = blocked_reason
     if not res.ok:
         hint = _build_bash_failure_hint(

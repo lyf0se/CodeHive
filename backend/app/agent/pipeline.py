@@ -598,28 +598,42 @@ def convert_to_llm(
                     )
                 )
 
-    # 仅保留最近 N 张工具结果截图原图，更早截图折叠为文本占位以防长会话多图膨胀上下文与注意力稀释。
+    # 分批阶梯折叠历史工具截图：达到 2*batch 张时一次折叠最早的整批，其余轮次保留在 [batch, 2*batch-1] 之间，
+    # 避免每新来 1 张截图都改写最早消息文本，从而稳定 KV Prompt Cache 前缀。
     if supports_vision and max_tool_images > 0:
-        remaining = int(max_tool_images)
-        for pos in range(len(out) - 1, -1, -1):
-            msg_out = out[pos]
-            if msg_out.role != "tool" or not msg_out.tool_images:
-                continue
-            imgs = msg_out.tool_images
-            if len(imgs) <= remaining:
-                remaining -= len(imgs)
-                continue
-            kept = imgs[-remaining:] if remaining > 0 else ()
-            dropped = imgs[: len(imgs) - len(kept)]
-            placeholders = " ".join(
-                f"[历史工具截图已折叠: {img.name or img.mime_type}（仅保留最近 {max_tool_images} 张原图）]"
-                for img in dropped
-            )
-            new_content = (
-                f"{msg_out.content}\n{placeholders}".strip() if msg_out.content else placeholders
-            )
-            out[pos] = replace(msg_out, content=new_content, tool_images=kept)
-            remaining = 0
+        batch = int(max_tool_images)
+        total_tool_images = sum(
+            len(msg_out.tool_images)
+            for msg_out in out
+            if msg_out.role == "tool" and msg_out.tool_images
+        )
+        fold_count = (
+            0
+            if total_tool_images < 2 * batch
+            else ((total_tool_images // batch) - 1) * batch
+        )
+        if fold_count > 0:
+            fold_left = fold_count
+            for pos, msg_out in enumerate(out):
+                if fold_left <= 0:
+                    break
+                if msg_out.role != "tool" or not msg_out.tool_images:
+                    continue
+                imgs = msg_out.tool_images
+                drop_n = min(len(imgs), fold_left)
+                dropped = imgs[:drop_n]
+                kept = imgs[drop_n:]
+                placeholders = " ".join(
+                    f"[历史工具截图已折叠: {img.name or img.mime_type}（按 {batch} 张分批折叠以稳定缓存）]"
+                    for img in dropped
+                )
+                new_content = (
+                    f"{msg_out.content}\n{placeholders}".strip()
+                    if msg_out.content
+                    else placeholders
+                )
+                out[pos] = replace(msg_out, content=new_content, tool_images=kept)
+                fold_left -= drop_n
 
     # 优先将增量缓存断点放在最后一条 user / tool 消息末尾，保证工具链大结果与历史对话稳定命中；
     # 若对话末尾仅包含 assistant 消息，则回退到倒数第二条。

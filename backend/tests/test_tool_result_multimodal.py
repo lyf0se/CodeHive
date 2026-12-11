@@ -458,44 +458,70 @@ async def test_run_agent_loop_write_back_tool_images_reaches_provider() -> None:
 
 
 def test_convert_to_llm_tool_images_sliding_window() -> None:
-    """tool_images 滑动窗口仅保留最近 N 张原图并折叠旧图，同时保留用户上传原图。"""
+    """tool_images 分批阶梯折叠既保留最新截图，又在批内增长时保持 Prompt Cache 前缀稳定，同时不折叠用户图。"""
     b64_a = base64.b64encode(_png_bytes((4, 4))).decode("ascii")
     user_img = ImageBlock(mime_type="image/png", data=b64_a, name="user_ref.png")
-    seq: list[AgentMessage] = [AgentMessage.user("参考图", images=[user_img])]
 
-    for idx in range(5):
-        call_id = f"call_shot_{idx}"
-        seq.append(
-            AgentMessage.assistant(
-                tool_calls=[ToolCallBlock(id=call_id, name="browser_open", arguments={})]
+    def _build_seq(count: int) -> list[AgentMessage]:
+        seq: list[AgentMessage] = [AgentMessage.user("参考图", images=[user_img])]
+        for idx in range(count):
+            call_id = f"call_shot_{idx}"
+            seq.append(
+                AgentMessage.assistant(
+                    tool_calls=[ToolCallBlock(id=call_id, name="browser_open", arguments={})]
+                )
             )
-        )
-        seq.append(
-            AgentMessage.tool_result(
-                tool_call_id=call_id,
-                tool_name="browser_open",
-                content=f'{{"step": {idx}}}',
-                images=[ImageBlock(mime_type="image/png", data=b64_a, name=f"shot_{idx}.png")],
+            seq.append(
+                AgentMessage.tool_result(
+                    tool_call_id=call_id,
+                    tool_name="browser_open",
+                    content=f'{{"step": {idx}}}',
+                    images=[ImageBlock(mime_type="image/png", data=b64_a, name=f"shot_{idx}.png")],
+                )
             )
-        )
+        return seq
 
-    trimmed = convert_to_llm(seq, supports_vision=True, max_tool_images=3)
-    user_msg = next(m for m in trimmed if m.role == "user")
+    # 1. 累计 5 张 (< 2*3=6)：零折叠，全部保留，用户图也保留
+    trimmed_5 = convert_to_llm(_build_seq(5), supports_vision=True, max_tool_images=3)
+    user_msg = next(m for m in trimmed_5 if m.role == "user")
     assert len(user_msg.images) == 1
     assert user_msg.images[0].name == "user_ref.png"
+    tools_5 = [m for m in trimmed_5 if m.role == "tool"]
+    assert all(len(m.tool_images) == 1 and "历史工具截图已折叠" not in m.content for m in tools_5)
 
-    tool_msgs = [m for m in trimmed if m.role == "tool"]
-    assert len(tool_msgs) == 5
-    for old_idx in (0, 1):
-        assert tool_msgs[old_idx].tool_images == ()
-        assert "历史工具截图已折叠" in tool_msgs[old_idx].content
-        assert f"shot_{old_idx}.png" in tool_msgs[old_idx].content
-    for recent_idx in (2, 3, 4):
-        assert len(tool_msgs[recent_idx].tool_images) == 1
-        assert tool_msgs[recent_idx].tool_images[0].name == f"shot_{recent_idx}.png"
-        assert "历史工具截图已折叠" not in tool_msgs[recent_idx].content
+    # 2. 累计 6 张：触发首批折叠，折叠最早 3 张 (0,1,2)，保留 (3,4,5)
+    trimmed_6 = convert_to_llm(_build_seq(6), supports_vision=True, max_tool_images=3)
+    tools_6 = [m for m in trimmed_6 if m.role == "tool"]
+    for old_idx in (0, 1, 2):
+        assert tools_6[old_idx].tool_images == ()
+        assert "历史工具截图已折叠" in tools_6[old_idx].content
+        assert f"shot_{old_idx}.png" in tools_6[old_idx].content
+    for recent_idx in (3, 4, 5):
+        assert len(tools_6[recent_idx].tool_images) == 1
+        assert tools_6[recent_idx].tool_images[0].name == f"shot_{recent_idx}.png"
+        assert "历史工具截图已折叠" not in tools_6[recent_idx].content
 
-    # max_tool_images=0 表示不限制，全部 5 张原图均保留
-    unbounded = convert_to_llm(seq, supports_vision=True, max_tool_images=0)
+    # 3. 累计 7 张：仍仅折叠 (0,1,2)，且前 6 条工具消息与 6 张时完全一致（Prompt Cache 前缀稳定）
+    trimmed_7 = convert_to_llm(_build_seq(7), supports_vision=True, max_tool_images=3)
+    tools_7 = [m for m in trimmed_7 if m.role == "tool"]
+    assert len(tools_7) == 7
+    for idx in range(6):
+        assert tools_7[idx].content == tools_6[idx].content
+        assert tools_7[idx].tool_images == tools_6[idx].tool_images
+    assert len(tools_7[6].tool_images) == 1
+    assert tools_7[6].tool_images[0].name == "shot_6.png"
+
+    # 4. 累计 9 张：折叠最早两批 6 张 (0..5)，保留最新 3 张 (6,7,8)
+    trimmed_9 = convert_to_llm(_build_seq(9), supports_vision=True, max_tool_images=3)
+    tools_9 = [m for m in trimmed_9 if m.role == "tool"]
+    for old_idx in range(6):
+        assert tools_9[old_idx].tool_images == ()
+        assert "历史工具截图已折叠" in tools_9[old_idx].content
+    for recent_idx in (6, 7, 8):
+        assert len(tools_9[recent_idx].tool_images) == 1
+        assert tools_9[recent_idx].tool_images[0].name == f"shot_{recent_idx}.png"
+
+    # 5. max_tool_images=0 表示不限制，全部 9 张原图均保留
+    unbounded = convert_to_llm(_build_seq(9), supports_vision=True, max_tool_images=0)
     unbounded_tools = [m for m in unbounded if m.role == "tool"]
     assert all(len(m.tool_images) == 1 for m in unbounded_tools)

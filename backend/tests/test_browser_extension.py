@@ -821,3 +821,85 @@ async def test_loop_guard_unresolved_browser_error_and_premature_stop(tmp_path: 
     _ = [ev async for ev in rt_b.prompt("做页面", approval_mode="auto")]
     seen_b = "\n".join(m.content for batch in p_b.seen_messages for m in batch)
     assert "未完成续跑提醒" in seen_b
+
+
+@pytest.mark.asyncio
+async def test_browser_interact_batch_actions_and_wheel(tmp_path: Path) -> None:
+    """browser_interact 支持批量 actions 序列、wheel 滚轮动作且最多附带 2 张截图。"""
+    html = """<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Batch Interact</title></head>
+<body>
+  <button id="go">Go</button>
+  <div id="box" style="width:120px;height:120px;background:#88c;">box</div>
+  <div id="log">init</div>
+  <script>
+    const state = { clicks: 0, wheelY: 0, keys: [] };
+    const sync = () => {
+      document.getElementById("log").textContent = JSON.stringify(state);
+    };
+    document.getElementById("go").addEventListener("click", () => {
+      state.clicks += 1;
+      sync();
+    });
+    document.getElementById("box").addEventListener("wheel", (e) => {
+      state.wheelY += e.deltaY;
+      sync();
+    }, { passive: true });
+    window.addEventListener("keydown", (e) => {
+      state.keys.push(e.key);
+      sync();
+    });
+  </script>
+</body>
+</html>
+"""
+    (tmp_path / "batch.html").write_text(html, encoding="utf-8")
+
+    reg = ToolRegistry()
+    ExtensionRunner(reg, [BrowserExtension()])
+    ctx = ExtensionContext(
+        workspace_root=tmp_path,
+        conversation_id="conv-browser-batch",
+        state={"supports_vision": True},
+    )
+
+    try:
+        open_res = await reg.get("browser_open").execute(  # type: ignore[union-attr]
+            {"target": "batch.html", "screenshot": False},
+            ctx,
+        )
+        assert not open_res.is_error
+
+        batch_res = await reg.get("browser_interact").execute(  # type: ignore[union-attr]
+            {
+                "actions": [
+                    {"action": "click", "selector": "#go", "wait_ms": 20, "screenshot": True},
+                    {"action": "wheel", "selector": "#box", "delta_y": -120, "wait_ms": 20, "screenshot": True},
+                    {"action": "press", "key": "u", "wait_ms": 20, "screenshot": True},
+                    {"action": "wait", "wait_ms": 20},
+                ],
+                "screenshot": True,
+            },
+            ctx,
+        )
+        assert not batch_res.is_error
+        payload = json.loads(batch_res.content)
+        assert payload["ok"] is True
+        assert payload["actions_count"] == 4
+        assert payload["screenshot_attached"] is True
+        assert payload["screenshots_captured"] == 2
+        assert len(batch_res.images) == 2
+        assert all(img.mime_type == "image/png" for img in batch_res.images)
+
+        eval_res = await reg.get("browser_eval").execute(  # type: ignore[union-attr]
+            {"script": "JSON.parse(document.getElementById('log').textContent)"},
+            ctx,
+        )
+        assert not eval_res.is_error
+        state = json.loads(eval_res.content)["result"]
+        assert state["clicks"] == 1
+        assert state["wheelY"] == -120
+        assert state["keys"] == ["u"]
+    finally:
+        await reset_browser_manager()
