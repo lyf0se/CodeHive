@@ -11,12 +11,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from app.agent.extensions.api import Extension, ExtensionAPI, ExtensionContext
 from app.agent.tools.verification import VerificationTracker
 from app.ai.types import AgentMessage, ToolCallBlock, ToolResultBlock
+from app.core.security import PathEscapeError, resolve_within
 
 _VERIFY_CMD_RE = re.compile(
     r"(?:^|\s|/|\\)(?:pytest|py\.test|unittest|ruff|mypy|pyright|flake8|tsc|eslint|"
@@ -40,8 +41,45 @@ _BROWSER_VERIFY_TOOLS = frozenset(
         "browser_console",
         "browser_eval",
         "browser_interact",
+        "browser_resize",
     }
 )
+_HTML_EXTS = frozenset({".html", ".htm"})
+_INTERACTIVE_HTML_RE = re.compile(
+    r"(?:<(?:button|input|select|textarea|canvas)\b"
+    r"|addEventListener\s*\("
+    r"|\bon(?:click|input|change|submit|pointerdown|mousedown|touchstart|keydown)\s*=)",
+    re.IGNORECASE,
+)
+_INTERACTIVE_VERIFY_CMD_RE = re.compile(
+    r"(?:playwright|ego-browser|pytest|py\.test|unittest|vitest|jest)",
+    re.IGNORECASE,
+)
+
+
+def _is_interactive_html_edit(call: ToolCallBlock, target: str, ctx: ExtensionContext) -> bool:
+    """判断本次写入/编辑是否为包含交互控件或画布的 HTML 页面。"""
+    norm_target = str(target or "").strip().replace("\\", "/")
+    if PurePosixPath(norm_target).suffix.lower() not in _HTML_EXTS:
+        return False
+
+    sample_text = ""
+    ws_root = getattr(ctx, "workspace_root", None)
+    if ws_root and norm_target:
+        try:
+            resolved = resolve_within(Path(ws_root).expanduser().resolve(), norm_target)
+            if resolved.is_file():
+                with resolved.open("r", encoding="utf-8", errors="ignore") as f:
+                    sample_text = f.read(256 * 1024)
+        except (OSError, ValueError, PathEscapeError):
+            sample_text = ""
+
+    if not sample_text:
+        args = call.arguments if isinstance(call.arguments, dict) else {}
+        parts = [str(args.get(k) or "") for k in ("content", "new_text", "patch")]
+        sample_text = "\n".join(parts)
+
+    return bool(_INTERACTIVE_HTML_RE.search(sample_text))
 
 
 def _is_internal_scratch_path(path: str) -> bool:
@@ -110,7 +148,10 @@ class LoopGuardExtension(Extension):
 
             if call.name in {"write_file", "edit_file", "apply_patch"} and not result.is_error:
                 if not _is_internal_scratch_path(target):
-                    tracker.record_edit(target or call.name)
+                    tracker.record_edit(
+                        target or call.name,
+                        interactive_html=_is_interactive_html_edit(call, target, ctx),
+                    )
                 tracker.clear_tool_error(call.name, target)
                 return None
 
@@ -124,7 +165,12 @@ class LoopGuardExtension(Extension):
                         parsed_browser.get("page_error_count") or 0
                     )
                     if err_cnt == 0:
-                        tracker.record_verification(call.name, target, ok=True)
+                        tracker.record_verification(
+                            call.name,
+                            target,
+                            ok=True,
+                            interactive=(call.name == "browser_interact"),
+                        )
                 tracker.clear_tool_error(call.name, target)
                 return None
 
@@ -168,6 +214,10 @@ class LoopGuardExtension(Extension):
                         ok=not result.is_error,
                         stdout=v_stdout,
                         stderr=v_stderr,
+                        interactive=(
+                            call.name == "run_tests"
+                            or bool(_INTERACTIVE_VERIFY_CMD_RE.search(cmd_str))
+                        ),
                     )
                     if nudge and ctx.queue_steer is not None:
                         ctx.queue_steer(AgentMessage.reminder(nudge, source="doom_loop"))

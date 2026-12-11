@@ -654,6 +654,7 @@ class BrowserSessionManager:
         preset: str | None = None,
         width: int | None = None,
         height: int | None = None,
+        wait_ms: int = 150,
     ) -> dict[str, Any]:
         """调整当前浏览器页面视口尺寸（支持 desktop/mobile 预设或自定义宽高）。"""
         sess = await self._require_session(session_id)
@@ -661,11 +662,18 @@ class BrowserSessionManager:
         async with sess.lock:
             await sess.page.set_viewport_size(vp)
             sess.viewport = dict(vp)
+            if wait_ms > 0:
+                await sess.page.wait_for_timeout(min(int(wait_ms), 10000))
             sess.last_used = time.monotonic()
+            c_err_cnt, p_err_cnt, recent = self._error_summary(sess)
             return {
                 "ok": True,
                 "url": str(sess.page.url or sess.current_url),
                 "viewport": dict(sess.viewport),
+                "console_error_count": c_err_cnt,
+                "page_error_count": p_err_cnt,
+                "error_count": c_err_cnt + p_err_cnt,
+                "recent_errors": recent,
             }
 
     async def close_session(self, session_id: str) -> dict[str, Any]:

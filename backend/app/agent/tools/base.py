@@ -86,7 +86,7 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "browser_open": (
         "在后台无头浏览器中打开工作区 HTML 文件或受信任本地 URL。",
-        ("前端/HTML 页面改完后用 browser_open + browser_screenshot + browser_console 实测。",),
+        ("前端/HTML 页面改完后可用 browser_open（默认已附带首屏截图与控制台错误计数），无需每次紧跟单独调用 browser_screenshot。",),
     ),
     "browser_screenshot": (
         "对当前无头浏览器页面截图并直接返回多模态图片（支持 region 局部放大）。",
@@ -94,8 +94,14 @@ DEFAULT_PROMPT_SNIPPETS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "browser_console": ("读取当前页面的控制台输出与未捕获 pageerror 异常。", ()),
     "browser_eval": ("在当前无头页面上下文执行 JS 探针并返回 JSON 结果。", ()),
-    "browser_interact": ("对当前无头页面执行点击、拖拽、输入、按键等真实交互。", ()),
-    "browser_resize": ("切换无头页面视口尺寸（desktop/mobile 或自定义宽高）验证响应式布局。", ()),
+    "browser_interact": (
+        "对当前无头页面执行点击、拖拽、输入、按键等真实交互。",
+        ("支持 screenshot=true 在点击/拖拽/切色后直接回传截图，用于实测交互与排除静默逻辑 Bug。",),
+    ),
+    "browser_resize": (
+        "切换无头页面视口尺寸（desktop/mobile 或自定义宽高）验证响应式布局。",
+        ("默认已附带缩放后截图与错误统计，可直接验收移动端/窄屏布局。",),
+    ),
     "browser_close": ("关闭当前会话的无头浏览器上下文。", ()),
     "todo_write": (
         "维护任务清单与进度。",

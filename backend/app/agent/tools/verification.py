@@ -537,6 +537,8 @@ class VerificationTracker:
 
         self.dirty_files: list[str] = []
         self.verified_after_last_edit: bool = True
+        self.interactive_html_files: list[str] = []
+        self.interactive_verified_after_last_edit: bool = True
         self.pending_diagnostics: dict[str, list[dict[str, Any]]] = {}
 
         self._last_error_fingerprint: str | None = None
@@ -545,12 +547,22 @@ class VerificationTracker:
         self._tool_error_streaks: dict[tuple[str, str], int] = {}
         self._soft_nudge_emitted: bool = False
 
-    def record_edit(self, path: str, *, diagnostics: list[dict[str, Any]] | None = None) -> None:
+    def record_edit(
+        self,
+        path: str,
+        *,
+        diagnostics: list[dict[str, Any]] | None = None,
+        interactive_html: bool = False,
+    ) -> None:
         """记录文件修改：标记脏文件、重置已验证状态并刷新待修复错误诊断。"""
         cleaned_path = str(path).strip()
         if cleaned_path and cleaned_path not in self.dirty_files:
             self.dirty_files.append(cleaned_path)
         self.verified_after_last_edit = False
+        if cleaned_path and (interactive_html or cleaned_path in self.interactive_html_files):
+            if cleaned_path not in self.interactive_html_files:
+                self.interactive_html_files.append(cleaned_path)
+            self.interactive_verified_after_last_edit = False
 
         if not cleaned_path:
             return
@@ -573,10 +585,13 @@ class VerificationTracker:
         ok: bool,
         stdout: str = "",
         stderr: str = "",
+        interactive: bool = False,
     ) -> str | None:
         """记录一次测试或检查命令的结果，并在触发 Doom Loop 条件时返回强熔断指导。"""
         if ok:
             self.verified_after_last_edit = True
+            if interactive:
+                self.interactive_verified_after_last_edit = True
             self._consecutive_failures = 0
             self._same_fingerprint_streak = 0
             self._last_error_fingerprint = None
@@ -646,22 +661,36 @@ class VerificationTracker:
         self._tool_error_streaks.pop(self._tool_target_key(tool_name, target), None)
 
     def soft_completion_nudge(self) -> str | None:
-        """交付软门禁检查：仅当存在未验证修改且本轮尚未提醒过时返回温和提醒（最多 1 次）。"""
-        if not self.dirty_files or self.verified_after_last_edit or self._soft_nudge_emitted:
+        """交付软门禁检查：存在未验证修改（含未做交互验证的交互式 HTML）时返回温和提醒（最多 1 次）。"""
+        if self._soft_nudge_emitted:
             return None
 
-        self._soft_nudge_emitted = True
-        files_text = ", ".join(self.dirty_files)
-        diag_note = ""
-        if self.pending_diagnostics:
-            diag_files = ", ".join(self.pending_diagnostics.keys())
-            diag_note = (
-                f"\n注意：以下文件仍有未清零的静态 Error 诊断，请优先检查修复：{diag_files}。"
+        if self.dirty_files and not self.verified_after_last_edit:
+            self._soft_nudge_emitted = True
+            files_text = ", ".join(self.dirty_files)
+            diag_note = ""
+            if self.pending_diagnostics:
+                diag_files = ", ".join(self.pending_diagnostics.keys())
+                diag_note = (
+                    f"\n注意：以下文件仍有未清零的静态 Error 诊断，请优先检查修复：{diag_files}。"
+                )
+
+            return (
+                f"[交付前验证提醒] 本轮已修改文件（{files_text}），但最后一次修改后尚未运行验证命令。"
+                f"{diag_note}\n"
+                "建议先调用 `find_affected_tests`、`run_tests` 或静态检查工具确认改动无误后再交付；"
+                "若当前项目没有现成测试环境或缺少运行依赖，请在最终答复中明确说明未验证原因与范围后直接交付。"
             )
 
-        return (
-            f"[交付前验证提醒] 本轮已修改文件（{files_text}），但最后一次修改后尚未运行验证命令。"
-            f"{diag_note}\n"
-            "建议先调用 `find_affected_tests`、`run_tests` 或静态检查工具确认改动无误后再交付；"
-            "若当前项目没有现成测试环境或缺少运行依赖，请在最终答复中明确说明未验证原因与范围后直接交付。"
-        )
+        if self.interactive_html_files and not self.interactive_verified_after_last_edit:
+            self._soft_nudge_emitted = True
+            html_text = ", ".join(self.interactive_html_files)
+            return (
+                f"[交付前交互验证提醒] 本轮修改了包含交互控件或画布的页面（{html_text}），"
+                "但目前仅执行了静态加载/截图检查，尚未对核心交互做真实操作验证。\n"
+                "注意：点击/拖拽导致的 NaN 物体消失、切换颜色或模式未生效等静默逻辑 Bug 不会报 console error；"
+                "请立即调用 `browser_interact(..., screenshot=True)` 实测核心交互（如点击、拖拽、切换色块/模式、滑块与重置），"
+                "并对照截图或状态探针确认画面与状态确实按预期变化后再交付；若受环境限制无法实测，请在最终答复中明确说明。"
+            )
+
+        return None

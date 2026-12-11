@@ -30,15 +30,63 @@ def _trust_root(ctx: ExtensionContext) -> Path:
     return Path(getattr(ctx, "workspace_root_origin", None) or ctx.workspace_root).expanduser().resolve()
 
 
+async def _maybe_attach_screenshot(
+    res: dict[str, Any],
+    *,
+    session_key: str,
+    want_screenshot: bool,
+    ctx: ExtensionContext,
+    full_page: bool = False,
+    region: dict[str, Any] | None = None,
+    image_name: str = "browser_screenshot.png",
+) -> ToolExecutionResult:
+    """按需为浏览器动作结果直接附带截图，减少额外截图轮次消耗。"""
+    if not want_screenshot:
+        return ToolExecutionResult.ok_json(res)
+
+    state = getattr(ctx, "state", None)
+    supports_vision = state.get("supports_vision", True) if isinstance(state, dict) else True
+    if not supports_vision:
+        res["image_omitted"] = True
+        res["note"] = "当前模型不支持图片输入，已仅返回页面状态与错误统计；请结合 browser_eval/browser_console 检查。"
+        return ToolExecutionResult.ok_json(res)
+
+    png_bytes, shot_meta = await get_browser_manager().screenshot(
+        session_key,
+        full_page=full_page,
+        region=region,
+        wait_ms=0,
+    )
+    for key in ("console_error_count", "page_error_count", "error_count", "recent_errors"):
+        if key in shot_meta:
+            res[key] = shot_meta[key]
+    res["screenshot_attached"] = True
+
+    processed = process_image(png_bytes, name=image_name)
+    if not processed.ok:
+        res["screenshot_error"] = processed.message or "截图编码失败"
+        return ToolExecutionResult.ok_json(res)
+    if processed.hints:
+        res["image_hints"] = list(processed.hints)
+    return ToolExecutionResult(
+        content=json.dumps(res, ensure_ascii=False),
+        details={"image": True, "mime_type": processed.mime_type},
+        images=(processed.to_block(),),
+    )
+
+
 async def _exec_browser_open(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     if not settings.browser_enabled:
         return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
     target = str((args or {}).get("target") or "").strip()
     if not target:
         return ToolExecutionResult.error_json("target is required")
+    session_key = _session_key(ctx)
+    want_screenshot = bool((args or {}).get("screenshot", True))
+    full_page = bool((args or {}).get("full_page", False))
     try:
         res = await get_browser_manager().open(
-            _session_key(ctx),
+            session_key,
             target=target,
             workspace_root=_workspace_root(ctx),
             trust_root=_trust_root(ctx),
@@ -48,7 +96,14 @@ async def _exec_browser_open(args: dict[str, Any], ctx: ExtensionContext) -> Too
             wait_ms=int((args or {}).get("wait_ms") or 300),
             timeout_ms=int((args or {}).get("timeout_ms") or 15000),
         )
-        return ToolExecutionResult.ok_json(res)
+        return await _maybe_attach_screenshot(
+            res,
+            session_key=session_key,
+            want_screenshot=want_screenshot,
+            ctx=ctx,
+            full_page=full_page,
+            image_name="browser_open.png",
+        )
     except Exception as exc:
         return ToolExecutionResult.error_json(str(exc))
 
@@ -125,9 +180,13 @@ async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) ->
     action = str((args or {}).get("action") or "").strip()
     if not action:
         return ToolExecutionResult.error_json("action is required")
+    session_key = _session_key(ctx)
+    want_screenshot = bool((args or {}).get("screenshot", False))
+    full_page = bool((args or {}).get("full_page", False))
+    region = (args or {}).get("region")
     try:
         res = await get_browser_manager().interact(
-            _session_key(ctx),
+            session_key,
             action=action,
             selector=(args or {}).get("selector"),
             x=(args or {}).get("x"),
@@ -139,7 +198,15 @@ async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) ->
             wait_ms=int((args or {}).get("wait_ms") or 200),
             steps=int((args or {}).get("steps") or 12),
         )
-        return ToolExecutionResult.ok_json(res)
+        return await _maybe_attach_screenshot(
+            res,
+            session_key=session_key,
+            want_screenshot=want_screenshot,
+            ctx=ctx,
+            full_page=full_page,
+            region=region,
+            image_name="browser_interact.png",
+        )
     except Exception as exc:
         return ToolExecutionResult.error_json(str(exc))
 
@@ -147,14 +214,26 @@ async def _exec_browser_interact(args: dict[str, Any], ctx: ExtensionContext) ->
 async def _exec_browser_resize(args: dict[str, Any], ctx: ExtensionContext) -> ToolExecutionResult:
     if not settings.browser_enabled:
         return ToolExecutionResult.error_json("内置浏览器工具已在系统配置中禁用（browser_enabled=false）")
+    session_key = _session_key(ctx)
+    want_screenshot = bool((args or {}).get("screenshot", True))
+    full_page = bool((args or {}).get("full_page", False))
+    wait_ms = int((args or {}).get("wait_ms") if (args or {}).get("wait_ms") is not None else 150)
     try:
         res = await get_browser_manager().resize(
-            _session_key(ctx),
+            session_key,
             preset=(args or {}).get("preset"),
             width=(args or {}).get("width"),
             height=(args or {}).get("height"),
+            wait_ms=wait_ms,
         )
-        return ToolExecutionResult.ok_json(res)
+        return await _maybe_attach_screenshot(
+            res,
+            session_key=session_key,
+            want_screenshot=want_screenshot,
+            ctx=ctx,
+            full_page=full_page,
+            image_name="browser_resize.png",
+        )
     except Exception as exc:
         return ToolExecutionResult.error_json(str(exc))
 
@@ -184,7 +263,8 @@ class BrowserExtension(Extension):
                 read_only=True,
                 description=(
                     "在后台无头浏览器中打开工作区内 HTML 文件（如 index.html）或受信任本地服务 URL，"
-                    "自动捕获控制台日志与脚本异常。"
+                    "自动捕获控制台日志与脚本异常；默认自动附带首屏截图与错误统计，省去单独调用 browser_screenshot；"
+                    "如只需加载页面无需看图可设 screenshot=false。"
                 ),
                 parameters={
                     "type": "object",
@@ -202,6 +282,14 @@ class BrowserExtension(Extension):
                         "height": {"type": "integer", "description": "自定义视口高度（200-3840）"},
                         "wait_ms": {"type": "integer", "description": "加载后等待毫秒数，默认 300"},
                         "timeout_ms": {"type": "integer", "description": "导航超时毫秒数，默认 15000"},
+                        "screenshot": {
+                            "type": "boolean",
+                            "description": "是否默认附带首屏截图，默认 true",
+                        },
+                        "full_page": {
+                            "type": "boolean",
+                            "description": "附带截图时是否整页长截图，默认 false",
+                        },
                     },
                     "required": ["target"],
                 },
@@ -287,6 +375,7 @@ class BrowserExtension(Extension):
                 read_only=True,
                 description=(
                     "在当前无头页面执行真实鼠标/键盘交互（click、drag、fill、press、hover、select、wait）。"
+                    "推荐在点击、拖拽、切换颜色/模式后传入 screenshot=true 一步完成交互与视觉核对。"
                 ),
                 parameters={
                     "type": "object",
@@ -305,6 +394,24 @@ class BrowserExtension(Extension):
                         "key": {"type": "string", "description": "press 的按键名（如 Enter）"},
                         "wait_ms": {"type": "integer", "description": "交互后等待毫秒数，默认 200"},
                         "steps": {"type": "integer", "description": "drag 平滑插值步数，默认 12"},
+                        "screenshot": {
+                            "type": "boolean",
+                            "description": "交互后是否直接返回截图，默认 false",
+                        },
+                        "full_page": {
+                            "type": "boolean",
+                            "description": "附带截图时是否整页长截图，默认 false",
+                        },
+                        "region": {
+                            "type": "object",
+                            "description": "附带截图时的可选局部裁剪区域 {x, y, width, height}",
+                            "properties": {
+                                "x": {"type": "number"},
+                                "y": {"type": "number"},
+                                "width": {"type": "number"},
+                                "height": {"type": "number"},
+                            },
+                        },
                     },
                     "required": ["action"],
                 },
@@ -317,7 +424,10 @@ class BrowserExtension(Extension):
                 name="browser_resize",
                 label="调整视口",
                 read_only=True,
-                description="切换无头浏览器视口大小（desktop/mobile 预设或自定义宽高），用于响应式验收。",
+                description=(
+                    "切换无头浏览器视口大小（desktop/mobile 预设或自定义宽高），用于响应式验收；"
+                    "默认附带调整后截图与错误统计。"
+                ),
                 parameters={
                     "type": "object",
                     "properties": {
@@ -328,6 +438,15 @@ class BrowserExtension(Extension):
                         },
                         "width": {"type": "integer", "description": "自定义宽度（200-3840）"},
                         "height": {"type": "integer", "description": "自定义高度（200-3840）"},
+                        "wait_ms": {"type": "integer", "description": "调整后等待重绘毫秒数，默认 150"},
+                        "screenshot": {
+                            "type": "boolean",
+                            "description": "调整后是否默认附带截图，默认 true",
+                        },
+                        "full_page": {
+                            "type": "boolean",
+                            "description": "附带截图时是否整页长截图，默认 false",
+                        },
                     },
                 },
                 execute=_exec_browser_resize,

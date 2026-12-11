@@ -222,6 +222,18 @@ _MAX_AUTO_RETRIES = 2
 _FORCE_ANSWER_REMINDER = (
     "工具调用轮次已达上限。请停止调用任何工具，直接基于已有结果给出最终完整答复。"
 )
+_LOW_BUDGET_MIN_LIMIT = 15
+_LOW_BUDGET_REMAINING_THRESHOLD = 6
+
+
+def _build_low_budget_reminder(remaining: int, limit: int) -> str:
+    """构建剩余工具轮次不足时的收敛提醒。"""
+    return (
+        f"[工具轮次预警] 本轮剩余可用工具调用轮次仅剩 {remaining} 轮（上限 {limit} 轮）。"
+        "请立即停止发散探索或继续微调视觉细节，优先利用剩余轮次完成核心功能/交互验证"
+        "（如运行测试或使用 browser_interact(..., screenshot=True) 实测关键点击、拖拽、切换与重置），"
+        "随后直接汇总交付。"
+    )
 
 
 async def _abortable_sleep(delay_s: float, abort_event: asyncio.Event | None) -> bool:
@@ -1096,6 +1108,7 @@ async def run_agent_loop(
             route_reason = "user"
             # 溢出 / length 恢复预算按 Turn 重置：follow_up 新 Turn 不应继承上一轮已用尽的恢复机会。
             _overflow_recovery_attempted = False
+            _low_budget_warned = False
             # prepareNextTurn：每个 Turn 开始前解析热切配置（模型 / 思考级别 / 上下文）。
             hot_switched = False
             if turn_index > 1 and prepare_next_turn is not None:
@@ -1740,6 +1753,19 @@ async def run_agent_loop(
                     # 防止前序 retry / compaction / user 路由原因泄漏到后续工具续跑。
                     if calls:
                         route_reason = "tool_continuation"
+                        remaining_rounds = rounds_limit - round_idx
+                        if (
+                            not _low_budget_warned
+                            and rounds_limit >= _LOW_BUDGET_MIN_LIMIT
+                            and 0 < remaining_rounds <= _LOW_BUDGET_REMAINING_THRESHOLD
+                        ):
+                            _low_budget_warned = True
+                            budget_msg = AgentMessage.reminder(
+                                _build_low_budget_reminder(remaining_rounds, rounds_limit),
+                                source="round_budget",
+                            )
+                            _record_msg(budget_msg)
+                            turn_messages.append(budget_msg)
                     elif round_idx == rounds_limit:
                         route_reason = "user"
 

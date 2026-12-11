@@ -583,12 +583,12 @@ def test_settings_coding_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(env_key, raising=False)
 
     assert Settings.model_fields["llm_max_tokens"].default == 8192
-    assert Settings.model_fields["agent_max_tool_rounds"].default == 35
+    assert Settings.model_fields["agent_max_tool_rounds"].default == 60
     assert Settings.model_fields["chat_auto_rag_enabled"].default is False
 
     fresh = Settings(_env_file=None)
     assert fresh.llm_max_tokens == 8192
-    assert fresh.agent_max_tool_rounds == 35
+    assert fresh.agent_max_tool_rounds == 60
     assert fresh.chat_auto_rag_enabled is False
 
 

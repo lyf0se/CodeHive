@@ -242,13 +242,39 @@ async def test_browser_extension_end_to_end_real_headless_chromium(tmp_path: Pat
     )
 
     try:
-        # 1. browser_open
+        # 1. browser_open（默认自动附带首屏截图）
         open_res = await reg.get("browser_open").execute({"target": "demo.html"}, ctx)  # type: ignore[union-attr]
         assert not open_res.is_error
         open_data = json.loads(open_res.content)
         assert open_data["ok"] is True
         assert open_data["title"] == "Browser E2E"
         assert open_data["error_count"] == 0
+        assert open_data["screenshot_attached"] is True
+        assert len(open_res.images) == 1
+        assert open_res.images[0].mime_type == "image/png"
+
+        #显式传 screenshot=False 不附带截图
+        open_no_shot = await reg.get("browser_open").execute(  # type: ignore[union-attr]
+            {"target": "demo.html", "screenshot": False},
+            ctx,
+        )
+        assert not open_no_shot.is_error
+        assert "screenshot_attached" not in json.loads(open_no_shot.content)
+        assert len(open_no_shot.images) == 0
+
+        # 非视觉模型下 browser_open 自动降级省略图片
+        non_vision_ctx = ExtensionContext(
+            workspace_root=tmp_path,
+            conversation_id="conv-browser-e2e",
+            state={"supports_vision": False},
+        )
+        open_non_vision = await reg.get("browser_open").execute(  # type: ignore[union-attr]
+            {"target": "demo.html"},
+            non_vision_ctx,
+        )
+        assert not open_non_vision.is_error
+        assert len(open_non_vision.images) == 0
+        assert json.loads(open_non_vision.content)["image_omitted"] is True
 
         # 2. browser_screenshot（支持多模态 ImageBlock 回传）
         shot_res = await reg.get("browser_screenshot").execute({}, ctx)  # type: ignore[union-attr]
@@ -258,11 +284,6 @@ async def test_browser_extension_end_to_end_real_headless_chromium(tmp_path: Pat
         assert len(shot_res.images[0].data) > 100
 
         # 非视觉模型降级测试
-        non_vision_ctx = ExtensionContext(
-            workspace_root=tmp_path,
-            conversation_id="conv-browser-e2e",
-            state={"supports_vision": False},
-        )
         no_img_res = await reg.get("browser_screenshot").execute(  # type: ignore[union-attr]
             {"region": {"x": 0, "y": 0, "width": 200, "height": 120}},
             non_vision_ctx,
@@ -271,12 +292,16 @@ async def test_browser_extension_end_to_end_real_headless_chromium(tmp_path: Pat
         assert len(no_img_res.images) == 0
         assert json.loads(no_img_res.content)["image_omitted"] is True
 
-        # 3. browser_interact + browser_eval
+        # 3. browser_interact(..., screenshot=True) + browser_eval
         click_res = await reg.get("browser_interact").execute(  # type: ignore[union-attr]
-            {"action": "click", "selector": "#btn"},
+            {"action": "click", "selector": "#btn", "screenshot": True},
             ctx,
         )
         assert not click_res.is_error
+        click_data = json.loads(click_res.content)
+        assert click_data["screenshot_attached"] is True
+        assert len(click_res.images) == 1
+        assert click_res.images[0].mime_type == "image/png"
         eval_res = await reg.get("browser_eval").execute(  # type: ignore[union-attr]
             {"script": "document.getElementById('status').textContent"},
             ctx,
@@ -291,9 +316,13 @@ async def test_browser_extension_end_to_end_real_headless_chromium(tmp_path: Pat
         texts = [item["text"] for item in con_data["console_logs"]]
         assert "BOOT_OK" in texts and "BTN_CLICKED" in texts
 
-        # 5. browser_resize(mobile)
+        # 5. browser_resize(mobile)（默认附带调整后截图与错误统计）
         res_res = await reg.get("browser_resize").execute({"preset": "mobile"}, ctx)  # type: ignore[union-attr]
-        assert json.loads(res_res.content)["viewport"] == {"width": 390, "height": 844}
+        res_data = json.loads(res_res.content)
+        assert res_data["viewport"] == {"width": 390, "height": 844}
+        assert res_data["error_count"] == 0
+        assert res_data["screenshot_attached"] is True
+        assert len(res_res.images) == 1
         w_eval = await reg.get("browser_eval").execute({"script": "window.innerWidth"}, ctx)  # type: ignore[union-attr]
         assert json.loads(w_eval.content)["result"] == 390
 
@@ -345,3 +374,208 @@ async def test_preview_token_query_and_stream_disconnect_retry_patterns(
     assert is_retryable_provider_error("httpx.RemoteProtocolError: incomplete chunked read")
     assert is_retryable_provider_error("peer closed connection without sending complete message")
     assert is_retryable_provider_error("ReadError: unexpected EOF while reading")
+
+
+@pytest.mark.asyncio
+async def test_loop_guard_requires_interactive_verification_for_interactive_html(
+    tmp_path: Path,
+) -> None:
+    """交互式 HTML 仅做静态打开/截图应触发交互验证提醒，完成 browser_interact 后不再触发，二次编辑需重验。"""
+
+    async def _ok_write(args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        rel = str(args.get("path") or "index.html")
+        content = str(args.get("content") or "")
+        (tmp_path / rel).write_text(content, encoding="utf-8")
+        return ToolExecutionResult.ok_json({"ok": True})
+
+    async def _ok_edit(args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        rel = str(args.get("path") or "index.html")
+        new_text = str(args.get("new_text") or "")
+        if new_text:
+            (tmp_path / rel).write_text(new_text, encoding="utf-8")
+        return ToolExecutionResult.ok_json({"ok": True})
+
+    async def _clean_browser(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True, "error_count": 0, "page_error_count": 0})
+
+    def _make_registry() -> ToolRegistry:
+        return ToolRegistry(
+            [
+                ToolDefinition("write_file", "write", {"type": "object"}, _ok_write, read_only=False),
+                ToolDefinition("edit_file", "edit", {"type": "object"}, _ok_edit, read_only=False),
+                ToolDefinition(
+                    "browser_open", "open", {"type": "object"}, _clean_browser, read_only=True
+                ),
+                ToolDefinition(
+                    "browser_screenshot",
+                    "shot",
+                    {"type": "object"},
+                    _clean_browser,
+                    read_only=True,
+                ),
+                ToolDefinition(
+                    "browser_interact",
+                    "interact",
+                    {"type": "object"},
+                    _clean_browser,
+                    read_only=True,
+                ),
+            ]
+        )
+
+    interactive_html = "<canvas id='gl'></canvas><button id='btn'>切色</button>"
+
+    # 场景 A：仅 browser_open + browser_screenshot，未调用 browser_interact -> 触发交付前交互验证提醒
+    p_a = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="wa",
+                        name="write_file",
+                        arguments={"path": "index.html", "content": interactive_html},
+                    ),
+                    ToolCallBlock(id="oa", name="browser_open", arguments={"target": "index.html"}),
+                    ToolCallBlock(id="sa", name="browser_screenshot", arguments={}),
+                ]
+            ),
+            AgentMessage.assistant(text="完成。"),
+            AgentMessage.assistant(text="已补充交互验证。"),
+        ]
+    )
+    rt_a = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p_a,
+        registry=_make_registry(),
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-interactive-a",
+    )
+    _ = [ev async for ev in rt_a.prompt("生成可交互页面", approval_mode="auto")]
+    seen_a = "\n".join(m.content for batch in p_a.seen_messages for m in batch)
+    assert "交付前交互验证提醒" in seen_a
+
+    # 场景 B：调用 browser_open + browser_interact（零报错）-> 不触发软门禁，2 轮结束
+    p_b = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="wb",
+                        name="write_file",
+                        arguments={"path": "index.html", "content": interactive_html},
+                    ),
+                    ToolCallBlock(id="ob", name="browser_open", arguments={"target": "index.html"}),
+                    ToolCallBlock(
+                        id="ib",
+                        name="browser_interact",
+                        arguments={"action": "click", "selector": "#btn", "screenshot": True},
+                    ),
+                ]
+            ),
+            AgentMessage.assistant(text="已实测交互无误。"),
+        ]
+    )
+    rt_b = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p_b,
+        registry=_make_registry(),
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-interactive-b",
+    )
+    _ = [ev async for ev in rt_b.prompt("生成并实测交互页面", approval_mode="auto")]
+    assert len(p_b.seen_messages) == 2
+
+    # 场景 C：交互验证通过后再次 edit_file 修改该交互页面且仅调用 browser_open -> 仍触发提醒
+    p_c = _ScriptedProvider(
+        [
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="wc",
+                        name="write_file",
+                        arguments={"path": "index.html", "content": interactive_html},
+                    ),
+                    ToolCallBlock(
+                        id="ic",
+                        name="browser_interact",
+                        arguments={"action": "click", "selector": "#btn"},
+                    ),
+                ]
+            ),
+            AgentMessage.assistant(
+                tool_calls=[
+                    ToolCallBlock(
+                        id="ec",
+                        name="edit_file",
+                        arguments={"path": "index.html", "new_text": interactive_html + "<!-- v2 -->"},
+                    ),
+                    ToolCallBlock(id="oc", name="browser_open", arguments={"target": "index.html"}),
+                ]
+            ),
+            AgentMessage.assistant(text="二改完成。"),
+            AgentMessage.assistant(text="已补测交互。"),
+        ]
+    )
+    rt_c = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p_c,
+        registry=_make_registry(),
+        extensions=[LoopGuardExtension()],
+        conversation_id="conv-interactive-c",
+    )
+    _ = [ev async for ev in rt_c.prompt("二改交互页面", approval_mode="auto")]
+    seen_c = "\n".join(m.content for batch in p_c.seen_messages for m in batch)
+    assert "交付前交互验证提醒" in seen_c
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_low_budget_reminder(tmp_path: Path) -> None:
+    """max_rounds >= 15 在剩余 <= 6 轮时注入恰好一次低预算预警；短轮次不触发。"""
+
+    async def _noop_tool(_args: dict[str, Any], _ctx: Any) -> ToolExecutionResult:
+        return ToolExecutionResult.ok_json({"ok": True})
+
+    reg = ToolRegistry(
+        [ToolDefinition("noop_tool", "noop", {"type": "object"}, _noop_tool, read_only=True)]
+    )
+
+    # 1. max_rounds=16：连续调用 12 轮后结束，round_idx=10（remaining=6）触发一次，不重复
+    responses_long = [
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id=f"c{i}", name="noop_tool", arguments={})]
+        )
+        for i in range(12)
+    ] + [AgentMessage.assistant(text="已完成总结。")]
+    p_long = _ScriptedProvider(responses_long)
+    rt_long = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p_long,
+        registry=reg,
+        max_rounds=16,
+        conversation_id="conv-budget-long",
+    )
+    _ = [ev async for ev in rt_long.prompt("执行多轮任务", approval_mode="auto")]
+    last_batch_texts = [
+        m.content for m in p_long.seen_messages[-1] if "工具轮次预警" in (m.content or "")
+    ]
+    assert len(last_batch_texts) == 1
+    assert "仅剩 6 轮（上限 16 轮）" in last_batch_texts[0]
+
+    # 2. max_rounds=5（小于 _LOW_BUDGET_MIN_LIMIT）：不触发低预算预警
+    responses_short = [
+        AgentMessage.assistant(
+            tool_calls=[ToolCallBlock(id=f"s{i}", name="noop_tool", arguments={})]
+        )
+        for i in range(3)
+    ] + [AgentMessage.assistant(text="短任务完成。")]
+    p_short = _ScriptedProvider(responses_short)
+    rt_short = AgentRuntime(
+        workspace_root=tmp_path,
+        provider=p_short,
+        registry=reg,
+        max_rounds=5,
+        conversation_id="conv-budget-short",
+    )
+    _ = [ev async for ev in rt_short.prompt("短任务", approval_mode="auto")]
+    all_short_texts = "\n".join(m.content for batch in p_short.seen_messages for m in batch)
+    assert "工具轮次预警" not in all_short_texts
